@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Framer</title>
+    <style>
+      :root {
+        font-family: Inter, "Segoe UI", sans-serif;
+        color: #28262f;
+        background: #f6f5f8;
+        font-size: 14px;
+        font-synthesis: none;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: wait;
+      }
+      header {
+        height: 82px;
+        padding: 0 6%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #fff;
+        border-bottom: 1px solid #e9e6ef;
+      }
+      .brand {
+        font-size: 25px;
+        font-weight: 700;
+        letter-spacing: -1px;
+        display: flex;
+        align-items: center;
+        gap: 11px;
+      }
+      .mark {
+        display: grid;
+        grid-template-columns: repeat(2, 8px);
+        gap: 3px;
+        transform: rotate(-8deg);
+      }
+      .mark i {
+        height: 8px;
+        background: #7255cd;
+        border-radius: 2px;
+      }
+      .network {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: #77727f;
+        font-size: 12px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        background: #9c96a5;
+        border-radius: 50%;
+      }
+      .dot.on {
+        background: #4c9b74;
+      }
+      main {
+        max-width: 1050px;
+        margin: 48px auto;
+        padding: 0 24px;
+      }
+      .topline {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        margin-bottom: 24px;
+      }
+      h1 {
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: -0.8px;
+        margin: 0;
+      }
+      h2 {
+        font-size: 19px;
+        font-weight: 600;
+        margin: 0 0 24px;
+      }
+      p {
+        line-height: 1.6;
+        color: #77727f;
+        margin: 12px 0 22px;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: 310px 1fr;
+        gap: 24px;
+        align-items: start;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #e5e1eb;
+        border-radius: 15px;
+        padding: 28px;
+      }
+      .balance {
+        font-size: 29px;
+        letter-spacing: -1px;
+        margin: 12px 0 22px;
+        font-weight: 600;
+      }
+      .balance small {
+        font-size: 15px;
+        color: #96919c;
+        font-weight: 400;
+        letter-spacing: 0;
+      }
+      .label,
+      label {
+        font-size: 12px;
+        color: #797380;
+        display: block;
+        margin-bottom: 8px;
+      }
+      .address {
+        font-family: "Cascadia Code", Consolas, monospace;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+        line-height: 1.7;
+        background: #f7f6f9;
+        border-radius: 8px;
+        padding: 12px;
+        user-select: all;
+      }
+      .accountfooter {
+        border-top: 1px solid #eeebf1;
+        margin-top: 24px;
+        padding-top: 20px;
+        font-size: 12px;
+        color: #8c8693;
+        line-height: 1.7;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .field {
+        margin-bottom: 23px;
+      }
+      input,
+      select {
+        width: 100%;
+        border: 1px solid #ddd8e5;
+        border-radius: 8px;
+        padding: 13px 14px;
+        background: white;
+        outline: none;
+        color: #36303e;
+      }
+      input:focus,
+      select:focus {
+        border-color: #9276db;
+        box-shadow: 0 0 0 3px #f2edfc;
+      }
+      input::placeholder {
+        color: #b0a9b8;
+      }
+      .amountwrap {
+        position: relative;
+      }
+      .amountwrap input {
+        padding-right: 60px;
+      }
+      .suffix {
+        position: absolute;
+        right: 15px;
+        top: 14px;
+        color: #89808f;
+        font-size: 12px;
+      }
+      .primary {
+        border: 0;
+        background: #7255cd;
+        color: white;
+        border-radius: 8px;
+        padding: 14px 20px;
+        font-weight: 600;
+        width: 100%;
+      }
+      .primary:hover {
+        background: #6244bd;
+      }
+      .secondary {
+        border: 1px solid #e1dbe9;
+        background: white;
+        border-radius: 8px;
+        padding: 10px 14px;
+        color: #635773;
+      }
+      .textbutton {
+        border: 0;
+        background: none;
+        color: #796b8e;
+        padding: 0;
+        font-size: 12px;
+      }
+      .muted {
+        color: #98909f;
+        font-size: 12px;
+      }
+      .small {
+        font-size: 12px;
+        line-height: 1.6;
+      }
+      details {
+        margin-top: 25px;
+      }
+      summary {
+        cursor: pointer;
+        color: #8b8197;
+        font-size: 12px;
+      }
+      details .field {
+        margin-top: 16px;
+        margin-bottom: 12px;
+      }
+      .notice {
+        background: #f6f3fc;
+        border-radius: 8px;
+        padding: 13px 15px;
+        color: #796390;
+        font-size: 12px;
+        line-height: 1.6;
+        margin: 18px 0;
+      }
+      .reviewline {
+        padding: 14px 0;
+        border-bottom: 1px solid #eeeaf4;
+        display: flex;
+        justify-content: space-between;
+        gap: 20px;
+        font-size: 13px;
+      }
+      .reviewline span:last-child {
+        text-align: right;
+        overflow-wrap: anywhere;
+        max-width: 75%;
+      }
+      #message {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        padding: 15px 18px;
+        border-radius: 9px;
+        background: #f0ebf9;
+        color: #685482;
+        margin-bottom: 22px;
+        line-height: 1.6;
+      }
+      #message.error {
+        background: #fff0ef;
+        color: #a04442;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .setup {
+        max-width: 460px;
+        margin: 60px auto;
+      }
+      .setup p {
+        font-size: 14px;
+      }
+      .actions {
+        display: flex;
+        gap: 12px;
+        margin-top: 22px;
+      }
+      .actions > * {
+        flex: 1;
+      }
+      footer {
+        margin-top: 25px;
+        color: #a49caa;
+        font-size: 11px;
+        line-height: 1.7;
+      }
+      .hash {
+        font-family: Consolas, monospace;
+        overflow-wrap: anywhere;
+        font-size: 12px;
+      }
+      #receipt {
+        padding: 15px;
+        background: #f7f6f9;
+        border-radius: 8px;
+        margin-top: 18px;
+        white-space: pre-wrap;
+        max-height: 250px;
+        overflow: auto;
+        font:
+          11px/1.6 Consolas,
+          monospace;
+      }
+      @media (max-width: 720px) {
+        header {
+          padding: 0 24px;
+          height: 70px;
+        }
+        main {
+          margin: 30px auto;
+        }
+        .layout {
+          grid-template-columns: 1fr;
+        }
+        .card {
+          padding: 24px;
+        }
+        .accountfooter {
+          margin-top: 15px;
+          padding-top: 15px;
+        }
+        .balance {
+          margin-bottom: 12px;
+        }
+        .topline {
+          margin-bottom: 20px;
+        }
+        .network {
+          font-size: 11px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span
+        >framer
+      </div>
+      <div class="network">
+        <span id="networkDot" class="dot"></span
+        ><span id="networkName">Devnet wallet</span
+        ><button id="lock" class="textbutton" hidden>Lock</button>
+      </div>
+    </header>
+    <main>
+      <div id="message" role="status" aria-live="polite" hidden></div>
+      <section id="vault" class="card setup" hidden>
+        <h1 id="vaultTitle">Your frame wallet.</h1>
+        <p id="vaultDescription">
+          Create a local wallet to send ETH with leanSPHINCS signatures.
+        </p>
+        <form id="vaultForm">
+          <div id="importFields">
+            <div class="field">
+              <label for="walletMode">Wallet</label
+              ><select id="walletMode">
+                <option value="import">Import Ethereum private key</option>
+                <option value="create">Create leanSPHINCS wallet</option>
+              </select>
+            </div>
+            <div class="field" id="privateKeyField">
+              <label for="privateKey">Ethereum private key</label
+              ><input
+                id="privateKey"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="0x…"
+                required
+              /><span class="muted"
+                >32-byte hexadecimal key. Encrypted locally with your
+                password.</span
+              >
+            </div>
+          </div>
+          <div class="field">
+            <label for="password">Wallet password</label
+            ><input
+              id="password"
+              type="password"
+              autocomplete="new-password"
+              minlength="12"
+              required
+              placeholder="At least 12 characters"
+            />
+          </div>
+          <button id="vaultSubmit" class="primary">Create wallet</button>
+        </form>
+        <p class="small">
+          Your encrypted key stays on this computer. Keep a current encrypted
+          backup and its password.
+        </p>
+      </section>
+      <section id="workspace" hidden>
+        <div class="topline">
+          <h1>Your wallet</h1>
+          <button id="refresh" class="textbutton">Refresh</button>
+        </div>
+        <div class="layout">
+          <aside>
+            <div class="card">
+              <span class="label">Available balance</span>
+              <div class="balance">
+                <span id="balance">—</span> <small>ETH</small>
+              </div>
+              <span class="label">Wallet address</span>
+              <div id="walletAddress" class="address">
+                Connect and deploy your wallet
+              </div>
+              <div class="accountfooter">
+                <div class="row">
+                  <span id="signingLabel">Signed messages</span
+                  ><span id="budget">0 / 340,000</span>
+                </div>
+                <button id="backup" class="textbutton" style="margin-top: 14px">
+                  Download encrypted backup
+                </button>
+              </div>
+            </div>
+            <details class="card" style="margin-top: 20px; padding: 20px">
+              <summary>Connection & account</summary>
+              <form id="connectForm">
+                <div class="field">
+                  <label for="rpc">RPC URL</label
+                  ><input
+                    id="rpc"
+                    value="http://127.0.0.1:8545"
+                    spellcheck="false"
+                    required
+                  />
+                </div>
+                <button class="secondary">Connect</button>
+              </form>
+              <div id="setupAccount" hidden>
+                <p class="small">
+                  Deploy using a funded, unlocked devnet account, then fund the
+                  wallet address above.
+                </p>
+                <label for="deployer">Deployment payer</label
+                ><select id="deployer">
+                  <option value="">No unlocked accounts</option></select
+                ><button id="deploy" class="secondary" style="margin-top: 12px">
+                  Deploy wallet
+                </button>
+                <details>
+                  <summary>Deploy with another signer</summary>
+                  <p class="small">
+                    Copy this creation bytecode into a contract deployment with
+                    your signer. Once mined, attach the new contract address.
+                  </p>
+                  <button id="initcode" class="textbutton">
+                    Copy deployment bytecode
+                  </button>
+                  <form id="attachForm">
+                    <div class="field">
+                      <label for="attachAddress">Deployed wallet address</label
+                      ><input id="attachAddress" placeholder="0x…" required />
+                    </div>
+                    <button class="secondary">Attach wallet</button>
+                  </form>
+                </details>
+              </div>
+              <details>
+                <summary>Public key</summary>
+                <div
+                  id="publicKey"
+                  class="address"
+                  style="margin-top: 12px"
+                ></div>
+              </details>
+            </details>
+          </aside>
+          <div class="card">
+            <section id="compose">
+              <h2>Send ETH</h2>
+              <form id="sendForm">
+                <div class="field">
+                  <label for="to">Recipient address</label
+                  ><input
+                    id="to"
+                    placeholder="0x…"
+                    required
+                    pattern="0x[0-9a-fA-F]{40}"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="field">
+                  <label for="amount">Amount</label>
+                  <div class="amountwrap">
+                    <input
+                      id="amount"
+                      placeholder="0.00"
+                      inputmode="decimal"
+                      required
+                      pattern="[0-9]+(\.[0-9]{1,18})?"
+                    /><span class="suffix">ETH</span>
+                  </div>
+                </div>
+                <div class="notice">
+                  Transfers use your wallet's balance for fees. Review the
+                  amount and maximum fee before sending.
+                </div>
+                <button id="reviewButton" class="primary" disabled>
+                  Review transfer
+                </button>
+              </form>
+              <p class="small muted" style="margin-bottom: 0">
+                Supports ETH transfers to addresses without contract code.
+              </p>
+            </section>
+            <section id="review" hidden>
+              <h2>Review transfer</h2>
+              <div class="reviewline">
+                <span>Recipient</span><span id="reviewTo" class="hash"></span>
+              </div>
+              <div class="reviewline">
+                <span>Amount</span><span id="reviewAmount"></span>
+              </div>
+              <div class="reviewline">
+                <span>Maximum fee</span><span id="reviewFee"></span>
+              </div>
+              <div class="reviewline">
+                <span>Network</span><span id="reviewChain"></span>
+              </div>
+              <div class="notice">
+                This transfer is signed and saved locally. You can submit the
+                same transaction again after a connection failure.
+              </div>
+              <span class="label">Transaction hash</span>
+              <div id="reviewHash" class="hash"></div>
+              <div class="actions">
+                <button id="submit" class="primary">Send transfer</button
+                ><button id="checkReceipt" class="secondary">
+                  Check receipt
+                </button>
+              </div>
+              <button id="bump" class="textbutton" style="margin-top: 20px">
+                Update fee and review again
+              </button>
+              <pre id="receipt" hidden></pre>
+            </section>
+          </div>
+        </div>
+        <footer>
+          Hegotá devnet · Local leanSPHINCS signing · Alloy frame
+          transactions<br />Back up after signing. Restoring an older vault
+          resets its recorded signing count.
+        </footer>
+      </section>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let state = {},
+        prepared = null,
+        connected = false,
+        accountReady = false,
+        busy = false;
+      function message(text, error = false) {
+        $("message").hidden = !text;
+        $("message").textContent = text;
+        $("message").className = error ? "error" : "";
+      }
+      async function api(action, fields = {}) {
+        const response = await fetch("/api/action", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Framer-Request": "1",
+          },
+          body: JSON.stringify({ action, ...fields }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw Error(data.error || "Request failed");
+        return data;
+      }
+      async function run(task) {
+        if (busy) return;
+        busy = true;
+        const buttons = [...document.querySelectorAll("button")];
+        const disabled = buttons.map((b) => b.disabled);
+        buttons.forEach((b) => (b.disabled = true));
+        message("");
+        try {
+          await task();
+        } catch (e) {
+          message(e.message, true);
+        } finally {
+          buttons.forEach((b, i) => (b.disabled = disabled[i]));
+          busy = false;
+          $("reviewButton").disabled = !accountReady;
+          $("deploy").disabled = !connected || !$("deployer").value;
+        }
+      }
+      function showPrepared(p) {
+        prepared = p;
+        $("compose").hidden = !!p;
+        $("review").hidden = !p;
+        if (!p) return;
+        $("reviewTo").textContent = p.to;
+        $("reviewAmount").textContent = p.amount + " ETH";
+        $("reviewFee").textContent = p.maxFee + " ETH";
+        $("reviewChain").textContent = "Chain " + p.chainId;
+        $("reviewHash").textContent = p.hash;
+      }
+      async function load() {
+        const response = await fetch("/api/status");
+        state = await response.json();
+        $("vault").hidden = state.unlocked;
+        $("workspace").hidden = !state.unlocked;
+        $("lock").hidden = !state.unlocked;
+        $("vaultTitle").textContent = state.exists
+          ? "Welcome back."
+          : "Import your wallet.";
+        $("vaultDescription").textContent = state.exists
+          ? "Unlock your local wallet to continue."
+          : "Use your Ethereum account to send frame transactions.";
+        $("vaultSubmit").textContent = state.exists
+          ? "Unlock wallet"
+          : $("walletMode").value === "import"
+            ? "Import wallet"
+            : "Create wallet";
+        $("password").autocomplete = state.exists
+          ? "current-password"
+          : "new-password";
+        $("password").minLength = state.exists ? 1 : 12;
+        $("importFields").hidden = state.exists;
+        $("privateKey").required =
+          !state.exists && $("walletMode").value === "import";
+        if (state.unlocked) {
+          $("publicKey").closest("details").hidden = state.ethereum;
+          $("publicKey").textContent = state.publicKey || "";
+          if (state.address) $("walletAddress").textContent = state.address;
+          $("budget").textContent =
+            state.used.toLocaleString() + " / " + state.budget.toLocaleString();
+          if (state.ethereum) {
+            $("signingLabel").textContent = "Signer";
+            $("budget").textContent = "Ethereum EOA";
+          } else {
+            $("signingLabel").textContent = "Signed messages";
+          }
+          $("rpc").value = state.rpc;
+        }
+      }
+      async function connect() {
+        connected = false;
+        accountReady = false;
+        $("networkDot").className = "dot";
+        showPrepared(null);
+        const n = await api("connect", { rpc: $("rpc").value });
+        connected = true;
+        $("networkDot").className = "dot on";
+        $("networkName").textContent = "Chain " + n.chainId;
+        const select = $("deployer");
+        select.replaceChildren();
+        for (const address of n.deployers) {
+          const o = document.createElement("option");
+          o.value = address;
+          o.textContent = address;
+          select.append(o);
+        }
+        if (!n.deployers.length) {
+          const o = document.createElement("option");
+          o.value = "";
+          o.textContent = "No unlocked accounts";
+          select.append(o);
+        }
+        $("deploy").disabled = !n.deployers.length;
+        $("setupAccount").hidden = state.ethereum;
+        await refresh();
+      }
+      async function refresh() {
+        accountReady = false;
+        await load();
+        try {
+          const a = await api("refresh");
+          if (a.pendingDeployment) {
+            $("walletAddress").textContent = "Deployment pending";
+            message("Waiting for deployment " + a.pendingDeployment);
+            return;
+          }
+          $("walletAddress").textContent = a.address;
+          $("balance").textContent = Number(a.balance).toLocaleString(
+            undefined,
+            { maximumFractionDigits: 8 },
+          );
+          $("setupAccount").hidden = true;
+          accountReady = true;
+          const p = state.prepared;
+          showPrepared(p && p.chainId === a.chainId ? p : null);
+          if (
+            p &&
+            p.chainId === a.chainId &&
+            BigInt(a.nonce) > BigInt(p.nonce)
+          ) {
+            showPrepared(null);
+            message(
+              "Previous transfer nonce has been mined. You can prepare another transfer.",
+            );
+          }
+        } catch (e) {
+          $("balance").textContent = "—";
+          $("walletAddress").textContent = "Deploy or attach your wallet";
+          $("setupAccount").hidden = state.ethereum;
+          if (!e.message.includes("Deploy or attach")) throw e;
+        }
+        $("reviewButton").disabled = !accountReady;
+        $("deploy").disabled = !connected || !$("deployer").value;
+      }
+      $("walletMode").onchange = () => {
+        const importing = $("walletMode").value === "import";
+        $("privateKeyField").hidden = !importing;
+        $("privateKey").required = importing;
+        $("privateKey").value = "";
+        $("vaultSubmit").textContent = importing
+          ? "Import wallet"
+          : "Create wallet";
+      };
+      $("vaultForm").onsubmit = (e) => {
+        e.preventDefault();
+        run(async () => {
+          const password = $("password").value;
+          $("password").value = "";
+          const privateKey = $("privateKey").value;
+          $("privateKey").value = "";
+          await api(state.exists ? "unlock" : $("walletMode").value, {
+            password,
+            privateKey,
+          });
+          await load();
+          await connect();
+        });
+      };
+      $("connectForm").onsubmit = (e) => {
+        e.preventDefault();
+        run(connect);
+      };
+      $("refresh").onclick = () =>
+        run(async () => {
+          if (!connected) await connect();
+          else await refresh();
+        });
+      $("lock").onclick = () =>
+        run(async () => {
+          await api("lock");
+          prepared = null;
+          accountReady = false;
+          $("to").value = "";
+          $("amount").value = "";
+          $("receipt").hidden = true;
+          showPrepared(null);
+          await load();
+        });
+      $("deploy").onclick = () =>
+        run(async () => {
+          const d = await api("deploy", { address: $("deployer").value });
+          message(
+            "Deployment submitted. Use Refresh after it is mined.\n" +
+              d.deployment,
+          );
+          await load();
+        });
+      $("attachForm").onsubmit = (e) => {
+        e.preventDefault();
+        run(async () => {
+          await api("attach", { address: $("attachAddress").value });
+          await refresh();
+        });
+      };
+      $("sendForm").onsubmit = (e) => {
+        e.preventDefault();
+        run(async () => {
+          message("Signing your transfer…");
+          const p = await api("prepare", {
+            to: $("to").value,
+            amount: $("amount").value,
+          });
+          await load();
+          showPrepared(p);
+          message("");
+        });
+      };
+      $("submit").onclick = () =>
+        run(async () => {
+          const r = await api("send", { hash: prepared.hash });
+          message(
+            r.pending
+              ? "Transfer submitted. Check its receipt after it is mined."
+              : "Transaction already mined. Check its receipt.",
+          );
+        });
+      $("bump").onclick = () =>
+        run(async () => {
+          const transfer = await api("bump", { hash: prepared.hash });
+          await load();
+          showPrepared(transfer);
+          message(
+            "Updated fee signed. Review the maximum fee, then send the replacement.",
+          );
+        });
+      $("checkReceipt").onclick = () =>
+        run(async () => {
+          const r = await api("receipt", { hash: prepared.hash });
+          if (r.pending) {
+            message("Waiting for the transaction to be mined.");
+            return;
+          }
+          $("receipt").hidden = false;
+          $("receipt").textContent = JSON.stringify(r.receipt, null, 2);
+          const frames = r.receipt.frameReceipts;
+          const success =
+            Array.isArray(frames) &&
+            frames.length === 3 &&
+            frames[2].status === "0x1";
+          message(
+            success
+              ? "Transfer confirmed. The recipient frame succeeded."
+              : "Transaction mined. Inspect the frame results below to verify the transfer.",
+            !success,
+          );
+        });
+      $("initcode").onclick = () =>
+        run(async () => {
+          const r = await api("initcode");
+          await navigator.clipboard.writeText(r.initcode);
+          message("Deployment bytecode copied.");
+        });
+      $("backup").onclick = () =>
+        run(async () => {
+          const r = await api("backup");
+          const url = URL.createObjectURL(
+            new Blob([r.vault], { type: "application/json" }),
+          );
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "framer-vault.json";
+          link.click();
+          URL.revokeObjectURL(url);
+          message(
+            "Encrypted backup downloaded. Keep it with your signing records and remember your password.",
+          );
+        });
+      load().catch((e) => message(e.message, true));
+    </script>
+  </body>
+</html>

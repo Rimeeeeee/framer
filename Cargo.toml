@@ -1,0 +1,36 @@
+[package]
+name = "framer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+alloy-consensus = { git = "https://github.com/Rimeeeeee/alloy", rev = "281dba09cd029b893ef6929a0e842a3df2cc232a" }
+alloy-eips = { git = "https://github.com/Rimeeeeee/alloy", rev = "281dba09cd029b893ef6929a0e842a3df2cc232a" }
+alloy-primitives = { version = "1.7.3", features = ["serde"] }
+lean-sphincs = { git = "https://github.com/Soubhik-10/lean-crypto", rev = "211475b8bf641e0f32775db592f7922aff4f9f07" }
+alloy-signer = { git = "https://github.com/Rimeeeeee/alloy", rev = "281dba09cd029b893ef6929a0e842a3df2cc232a" }
+alloy-signer-local = { git = "https://github.com/Rimeeeeee/alloy", rev = "281dba09cd029b893ef6929a0e842a3df2cc232a" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+zeroize = "1"
+
+[dev-dependencies]
+evm2 = { git = "https://github.com/Rimeeeeee/evm2", rev = "53b89f1a705544c4143e4a91a91959cf59afaeae", default-features = false, features = ["std", "parse"] }
+
+[patch.crates-io]
+alloy-consensus = { git = "https://github.com/Rimeeeeee/alloy", rev = "281dba09cd029b893ef6929a0e842a3df2cc232a" }
+alloy-eips = { git = "https://github.com/Rimeeeeee/alloy", rev = "281dba09cd029b893ef6929a0e842a3df2cc232a" }
+alloy-eip8141 = { git = "https://github.com/Rimeeeeee/eips", rev = "2e741f0c8a9e78473ae01a1202a81015f1ccd118" }
+alloy-eip7928 = { git = "https://github.com/Rimeeeeee/eips", rev = "2e741f0c8a9e78473ae01a1202a81015f1ccd118" }
+
+[profile.dev.package.lean-sphincs]
+opt-level = 3
