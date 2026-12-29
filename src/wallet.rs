@@ -1,8 +1,9 @@
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::{
-    Frame, FrameLimits, FrameMode, LEANSPHINCS_VERIFIER, SECP256K1_VERIFIER,
+    Frame, FrameLimits, FrameMode, LEANSPHINCS_PUBLIC_KEY_LENGTH, LEANSPHINCS_SIGNATURE_LENGTH,
+    LEANSPHINCS_VERIFIER, SECP256K1_SIGNATURE_LENGTH, SECP256K1_VERIFIER,
 };
-use alloy_primitives::{Address, B256, hex, keccak256};
+use alloy_primitives::{Address, B256, hex};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
 use anyhow::{Context, Result, ensure};
@@ -17,11 +18,15 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
+    sync::OnceLock,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 pub const SIGNING_BUDGET: u32 = 340_000;
-const AAD: &[u8] = b"framer-vault-v1";
+const AAD: &[u8] = b"framer-vault-v2";
+pub type PublicKey = [u8; LEANSPHINCS_PUBLIC_KEY_LENGTH];
+const _: () = assert!(lean_sphincs::SIG_SIZE == LEANSPHINCS_SIGNATURE_LENGTH);
+const _: () = assert!(lean_sphincs::MESSAGE_LEN == LEANSPHINCS_PUBLIC_KEY_LENGTH);
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -34,6 +39,8 @@ pub struct Account {
 #[serde(rename_all = "camelCase")]
 pub struct Prepared {
     pub hash: B256,
+    #[serde(default)]
+    pub replaced: Vec<B256>,
     pub raw: String,
     pub to: Address,
     pub amount: String,
@@ -68,6 +75,7 @@ pub struct OpenWallet {
     pub data: WalletData,
     key: Zeroizing<[u8; 32]>,
     salt: [u8; 16],
+    public_key: OnceLock<PublicKey>,
 }
 impl OpenWallet {
     pub fn create(path: &Path, password: &str) -> Result<Self> {
@@ -106,6 +114,7 @@ impl OpenWallet {
             },
             key: derive(password, &salt)?,
             salt,
+            public_key: OnceLock::new(),
         };
         wallet.save(path)?;
         Ok(wallet)
@@ -121,19 +130,25 @@ impl OpenWallet {
         PrivateKeySigner::from_bytes(&self.data.seed).context("Invalid Ethereum private key")
     }
     pub fn proof_frame(&self) -> Result<Frame> {
-        let mut data;
-        let (target, execution) = if self.data.ethereum {
-            data = self.ethereum_signer()?.address().into_word().to_vec();
-            data.resize(129, 0);
-            (SECP256K1_VERIFIER, 3100)
+        let (target, execution, key, signature_len) = if self.data.ethereum {
+            (
+                SECP256K1_VERIFIER,
+                3_100,
+                self.ethereum_signer()?.address().into_word().to_vec(),
+                SECP256K1_SIGNATURE_LENGTH,
+            )
         } else {
-            let pk = self.public_key();
-            data = keccak256(pk).to_vec();
-            data.extend_from_slice(&[0; 32]);
-            data.extend_from_slice(pk.as_slice());
-            data.resize(5746, 0);
-            (LEANSPHINCS_VERIFIER, 21300)
+            (
+                LEANSPHINCS_VERIFIER,
+                23_600,
+                self.public_key().to_vec(),
+                LEANSPHINCS_SIGNATURE_LENGTH,
+            )
         };
+        // The zero message selects the signing hash. Its length and the witness length are signed.
+        let mut data = vec![key.len() as u8; 2];
+        data.extend_from_slice(&key);
+        data.resize(2 + key.len() * 2 + signature_len, 0);
         Ok(Frame {
             mode: FrameMode::Proof,
             target: target.into(),
@@ -146,36 +161,42 @@ impl OpenWallet {
         })
     }
     pub fn sign_transaction(&self, tx: &mut TxEip8141) -> Result<()> {
-        let hash = tx.signature_hash();
-        let mut data = tx.frames[0].data.to_vec();
+        let digest = tx.signing_hash_40();
+        let frame = tx.frames.first_mut().context("Missing proof frame")?;
+        ensure!(
+            *frame == self.proof_frame()?,
+            "Proof does not match the wallet"
+        );
+        let claim_len = frame.proof().context("Invalid proof claim")?.encoded.len();
+        let mut data = frame.data.to_vec();
+        let witness = &mut data[claim_len..];
         if self.data.ethereum {
-            let signature = self.ethereum_signer()?.sign_hash_sync(&hash)?;
-            data[64] = u8::from(signature.v());
-            data[65..97].copy_from_slice(&signature.r().to_be_bytes::<32>());
-            data[97..129].copy_from_slice(&signature.s().to_be_bytes::<32>());
+            let signature = self
+                .ethereum_signer()?
+                .sign_hash_sync(&B256::from_slice(&digest[..32]))?;
+            witness[0] = u8::from(signature.v());
+            witness[1..33].copy_from_slice(&signature.r().to_be_bytes::<32>());
+            witness[33..].copy_from_slice(&signature.s().to_be_bytes::<32>());
         } else {
-            let mut message = lean_sphincs::Message::ZERO;
-            message[..32].copy_from_slice(hash.as_slice());
-            let signature =
-                lean_sphincs::sign(self.seed(), &message).context("leanSPHINCS signing failed")?;
+            let signature = lean_sphincs::sign(&self.data.seed.0, &digest);
             ensure!(
-                lean_sphincs::verify(&self.public_key(), &message, signature.as_slice()),
+                lean_sphincs::verify(
+                    &lean_sphincs::LeanSphincsPublicKey::from_bytes(&self.public_key()),
+                    &digest,
+                    &signature
+                ),
                 "Local signature verification failed"
             );
-            data[100..].copy_from_slice(signature.as_slice());
+            witness.copy_from_slice(&signature.to_bytes());
         }
-        tx.frames[0].data = data.into();
-        ensure!(tx.signature_hash() == hash, "Signing hash changed");
+        frame.data = data.into();
+        ensure!(tx.signing_hash_40() == digest, "Signing hash changed");
         Ok(())
     }
-    pub fn seed(&self) -> &B256 {
-        &self.data.seed
-    }
-    pub fn public_key(&self) -> lean_sphincs::PublicKey {
-        lean_sphincs::key_gen(&self.data.seed)
-    }
-    pub fn owner(&self) -> B256 {
-        keccak256(self.public_key())
+    pub fn public_key(&self) -> PublicKey {
+        *self
+            .public_key
+            .get_or_init(|| lean_sphincs::key_gen(&self.data.seed.0).to_bytes())
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let plaintext = Zeroizing::new(serde_json::to_vec(&self.data)?);
@@ -192,7 +213,7 @@ impl OpenWallet {
             )
             .map_err(|_| anyhow::anyhow!("Vault encryption failed"))?;
         let vault = Vault {
-            version: 1,
+            version: 2,
             salt: hex::encode(self.salt),
             nonce: hex::encode(nonce),
             ciphertext: hex::encode(ciphertext),
@@ -226,7 +247,11 @@ impl Vault {
     pub fn open(path: &Path, password: &str) -> Result<OpenWallet> {
         ensure!(fs::metadata(path)?.len() < 1_000_000, "Invalid vault size");
         let vault: Self = serde_json::from_slice(&fs::read(path)?)?;
-        ensure!(vault.version == 1, "Unsupported vault version");
+        let aad: &[u8] = match vault.version {
+            1 => b"framer-vault-v1",
+            2 => AAD,
+            _ => anyhow::bail!("Unsupported vault version"),
+        };
         let salt: [u8; 16] = hex::decode(vault.salt)?
             .try_into()
             .map_err(|_| anyhow::anyhow!("Invalid vault salt"))?;
@@ -241,37 +266,70 @@ impl Vault {
                     Nonce::from_slice(&nonce),
                     Payload {
                         msg: &hex::decode(vault.ciphertext)?,
-                        aad: AAD,
+                        aad,
                     },
                 )
                 .map_err(|_| anyhow::anyhow!("Wrong password or damaged vault"))?,
         );
         let data: WalletData = serde_json::from_slice(&plaintext)?;
-        Ok(OpenWallet { data, key, salt })
+        if vault.version == 1 {
+            ensure!(
+                data.ethereum,
+                "This vault uses an older leanSPHINCS key format. Keep it with the original Framer version and use a separate data directory for devnet 1."
+            );
+            ensure!(
+                data.prepared.is_none(),
+                "Resolve the saved transfer with the original Framer version before upgrading this vault."
+            );
+        }
+        Ok(OpenWallet {
+            data,
+            key,
+            salt,
+            public_key: OnceLock::new(),
+        })
     }
 }
 
 /// Immutable owner. Ordinary calls receive ETH. Only an entry-point VERIFY frame
 /// can authorize execution and payment, after checking the canonical claim.
-pub fn runtime(owner: B256) -> Vec<u8> {
+pub fn runtime(owner: PublicKey) -> Vec<u8> {
     let mut code = vec![0x33, 0x60, 0xaa, 0x14, 0x60, 0, 0x57, 0x00]; // CALLER == entry point -> verify, otherwise STOP
     code[5] = code.len() as u8;
     code.extend([
         0x5b, 0x60, 0x02, 0x60, 0x0a, 0xb0, 0xb3, 0x60, 0x01, 0x14, 0x15, 0x60, 0, 0x57,
     ]);
     let mode_jump = code.len() - 2;
-    code.extend([0x60, 0x08, 0xb0, 0x7f]);
-    code.extend(owner);
-    code.extend([0x61, 0x81, 0xa3, 0xb4, 0x15, 0x60, 0, 0x57]);
+    // CODECOPY the length prefix and key. Fresh memory supplies the zero-message sentinel.
+    let len = owner.len() as u8;
+    code.extend([0x60, 2 + len, 0x60, 0, 0x5f, 0x39]);
+    let claim_offset = code.len() - 3;
+    // HASCLAIM(leanSPHINCS, 0, 82)
+    code.extend([
+        0x60,
+        2 + 2 * len,
+        0x5f,
+        0x61,
+        0x81,
+        0xa3,
+        0xb4,
+        0x15,
+        0x60,
+        0,
+        0x57,
+    ]);
     let claim_jump = code.len() - 2;
     code.extend([0x60, 0x03, 0x5f, 0x5f, 0xaa]);
     let reject = code.len() as u8;
     code[mode_jump] = reject;
     code[claim_jump] = reject;
     code.extend([0x5b, 0x5f, 0x5f, 0xfd]);
+    code[claim_offset] = code.len() as u8;
+    code.extend([len, len]);
+    code.extend(owner);
     code
 }
-pub fn initcode(owner: B256) -> Vec<u8> {
+pub fn initcode(owner: PublicKey) -> Vec<u8> {
     let runtime = runtime(owner);
     let len = runtime.len() as u8;
     let mut code = vec![0x60, len, 0x60, 10, 0x5f, 0x39, 0x60, len, 0x5f, 0xf3];
@@ -297,6 +355,34 @@ mod tests {
         assert_eq!(restored.public_key(), public);
         assert_eq!(restored.data.used, 2);
         assert!(!fs::read_to_string(&path).unwrap().contains("seed"));
+
+        // Legacy vaults share the seed size, but only the EOA key format is unchanged.
+        for ethereum in [false, true] {
+            let mut data = serde_json::to_value(&restored.data).unwrap();
+            data["ethereum"] = ethereum.into();
+            let nonce = [u8::from(ethereum); 12];
+            let ciphertext = ChaCha20Poly1305::new_from_slice(restored.key.as_ref())
+                .unwrap()
+                .encrypt(
+                    Nonce::from_slice(&nonce),
+                    Payload {
+                        msg: &serde_json::to_vec(&data).unwrap(),
+                        aad: b"framer-vault-v1",
+                    },
+                )
+                .unwrap();
+            let old = serde_json::to_vec(&Vault {
+                version: 1,
+                salt: hex::encode(restored.salt),
+                nonce: hex::encode(nonce),
+                ciphertext: hex::encode(ciphertext),
+            })
+            .unwrap();
+            fs::write(&path, &old).unwrap();
+            let opened = Vault::open(&path, "test-password-123");
+            assert_eq!(opened.is_ok(), ethereum);
+            assert_eq!(fs::read(&path).unwrap(), old);
+        }
         fs::remove_file(&path).unwrap();
         fs::remove_dir(path.parent().unwrap()).unwrap();
     }

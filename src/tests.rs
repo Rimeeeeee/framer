@@ -10,12 +10,8 @@ use evm2::{
     evm::{AccountInfo, InMemoryDB},
 };
 
-fn vm(sender: Address, owner: B256) -> Evm<'static, BaseEvmTypes> {
-    let code = if owner.is_zero() {
-        vec![]
-    } else {
-        wallet::runtime(owner)
-    };
+fn vm(sender: Address, owner: Option<wallet::PublicKey>) -> Evm<'static, BaseEvmTypes> {
+    let code = owner.map(wallet::runtime).unwrap_or_default();
     let mut db = InMemoryDB::default();
     db.insert_account_info(
         &sender,
@@ -66,22 +62,27 @@ async fn exercise_transfer(ethereum: bool) {
         w.ethereum_address().unwrap()
     );
     let recipient = Address::with_last_byte(0x91);
-    let owner = if ethereum { B256::ZERO } else { w.owner() };
-    let code = if ethereum {
-        "0x".to_string()
-    } else {
-        hex::encode_prefixed(wallet::runtime(owner))
-    };
+    let owner = (!ethereum).then(|| w.public_key());
+    let code = hex::encode_prefixed(owner.map(wallet::runtime).unwrap_or_default());
     let genesis = B256::repeat_byte(7);
+    let mined = Arc::new(std::sync::OnceLock::<Value>::new());
+    let observed = mined.clone();
     let mock = Router::new().route(
         "/",
         post(move |Json(request): Json<Value>| {
             let code = code.clone();
+            let mined = observed.clone();
             async move {
                 let result = match request["method"].as_str().unwrap() {
                     "eth_chainId" => json!("0x1"),
                     "eth_getBlockByNumber" => json!({"hash":genesis,"baseFeePerGas":"0x1"}),
-                    "eth_getTransactionCount" => json!("0x0"),
+                    "eth_getTransactionCount" => {
+                        if mined.get().is_some() {
+                            json!("0x1")
+                        } else {
+                            json!("0x0")
+                        }
+                    }
                     "eth_getBalance" => json!(format!("{:#x}", parse_ether("10").unwrap())),
                     "eth_maxPriorityFeePerGas" => json!("0x1"),
                     "eth_getCode" => {
@@ -91,7 +92,12 @@ async fn exercise_transfer(ethereum: bool) {
                             json!("0x")
                         }
                     }
-                    "eth_getTransactionReceipt" => Value::Null,
+                    "eth_getTransactionReceipt" => match mined.get() {
+                        Some(hash) if hash == &request["params"][0] => {
+                            json!({"transactionHash":hash})
+                        }
+                        _ => Value::Null,
+                    },
                     "eth_sendRawTransaction" => {
                         let raw = hex::decode(request["params"][0].as_str().unwrap()).unwrap();
                         json!(TxEip8141::decode_2718_exact(&raw).unwrap().tx_hash())
@@ -107,6 +113,7 @@ async fn exercise_transfer(ethereum: bool) {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     let mut app = App {
         wallet: Some(w),
+        draft: None,
         path: path.clone(),
         rpc: format!("http://{addr}"),
         client: reqwest::Client::new(),
@@ -117,7 +124,27 @@ async fn exercise_transfer(ethereum: bool) {
         address: sender,
         deployment: None,
     });
-    let prepared = prepare(&mut app, recipient, "0.1", false).await.unwrap();
+    let old = preview(&mut app, recipient, "0.2", false).await.unwrap();
+    let draft = preview(&mut app, recipient, "0.1", false).await.unwrap();
+    assert!(
+        sign(
+            &mut app,
+            serde_json::from_value(old["hash"].clone()).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(app.wallet.as_ref().unwrap().data.used, 0);
+    assert!(app.wallet.as_ref().unwrap().data.prepared.is_none());
+    let prepared = sign(
+        &mut app,
+        serde_json::from_value(draft["hash"].clone()).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared["hash"], draft["hash"]);
+    assert_eq!(prepared["gas"], draft["gas"]);
+    assert_eq!(prepared["maxFee"], draft["maxFee"]);
     let submitted = send(&mut app, prepared["hash"].as_str().unwrap())
         .await
         .unwrap();
@@ -129,7 +156,9 @@ async fn exercise_transfer(ethereum: bool) {
     let raw = hex::decode(prepared["raw"].as_str().unwrap()).unwrap();
     let tx = TxEip8141::decode_2718_exact(&raw).unwrap();
     assert!(tx.nonce_keys.as_deref().unwrap_or_default().is_empty());
-    assert_eq!(tx.frames[0].data.len(), if ethereum { 129 } else { 5746 });
+    assert_eq!(tx.frames[0].data.len(), if ethereum { 131 } else { 6854 });
+    assert!(tx.frames[0].proof().unwrap().uses_signing_hash());
+    tx.validate().unwrap();
     assert_eq!(tx.tx_hash().to_string(), prepared["hash"].as_str().unwrap());
     assert_eq!(app.wallet.as_ref().unwrap().data.used, 1);
     assert_eq!(
@@ -174,33 +203,27 @@ async fn exercise_transfer(ethereum: bool) {
     );
     if !ethereum {
         // A cryptographically valid claim for another key cannot authorize this account.
-        let attacker = B256::repeat_byte(99);
-        let pk = lean_sphincs::key_gen(&attacker);
-        let mut wrong = tx;
-        let mut data = wrong.frames[0].data.to_vec();
-        data[..32].copy_from_slice(keccak256(pk).as_slice());
-        data[64..100].copy_from_slice(pk.as_slice());
-        wrong.frames[0].data = data.into();
-        let mut msg = lean_sphincs::Message::ZERO;
-        msg[..32].copy_from_slice(wrong.signature_hash().as_slice());
-        let signature = lean_sphincs::sign(&attacker, &msg).unwrap();
-        let mut data = wrong.frames[0].data.to_vec();
-        data[100..].copy_from_slice(signature.as_slice());
-        wrong.frames[0].data = data.into();
-        assert!(
-            vm(sender, owner)
-                .transact(&Recovered::new_unchecked(
-                    TxEnvelope::Eip8141(wrong),
-                    sender
-                ))
-                .is_err()
-        );
+        let other_owner = Some([99; 40]);
+        let err = vm(sender, other_owner).transact(&recovered).unwrap_err();
+        assert!(matches!(
+            err,
+            evm2::registry::HandlerError::InvalidFrameTransaction(
+                evm2::registry::FrameTransactionError::VerifyFrameFailed
+            )
+        ));
     }
     assert!(
-        prepare(&mut app, recipient, "0.2", false).await.is_err(),
+        preview(&mut app, recipient, "0.2", false).await.is_err(),
         "Never sign a second transaction for an outstanding nonce"
     );
-    let replacement = prepare(&mut app, recipient, "0.1", true).await.unwrap();
+    let bump = preview(&mut app, recipient, "0.1", true).await.unwrap();
+    assert_eq!(app.wallet.as_ref().unwrap().data.used, 1);
+    let replacement = sign(
+        &mut app,
+        serde_json::from_value(bump["hash"].clone()).unwrap(),
+    )
+    .await
+    .unwrap();
     let replacement =
         TxEip8141::decode_2718_exact(&hex::decode(replacement["raw"].as_str().unwrap()).unwrap())
             .unwrap();
@@ -216,6 +239,11 @@ async fn exercise_transfer(ethereum: bool) {
             2,
         )
         .unwrap();
+    // The original transaction can still win after a replacement was signed.
+    mined.set(prepared["hash"].clone()).unwrap();
+    let refreshed = refresh(&mut app).await.unwrap();
+    assert_eq!(refreshed["settled"]["hash"], prepared["hash"]);
+    assert!(app.wallet.as_ref().unwrap().data.prepared.is_none());
     server.abort();
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir(path.parent().unwrap()).unwrap();
@@ -226,7 +254,7 @@ fn creation_bytecode_deploys_the_exact_account_runtime() {
     use alloy_consensus::TxLegacy;
     use alloy_primitives::TxKind;
     let deployer = Address::with_last_byte(0x93);
-    let owner = B256::repeat_byte(42);
+    let owner = [42; 40];
     let mut db = InMemoryDB::default();
     db.insert_account_info(
         &deployer,
