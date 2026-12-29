@@ -40,6 +40,17 @@ header, .row, dl > div { justify-content: space-between }
 header { margin: auto; max-width: 1216px; min-height: 90px; padding: 0 44px }
 .brand { font-size: 25px; font-weight: 720; letter-spacing: -1px }
 .brand svg { width: 34px; height: 34px; stroke: none }
+a { font-size: 14px; font-weight: 600; color: var(--green); text-underline-offset: 3px; white-space: nowrap }
+#testLink { padding: 6px 9px; text-decoration: none }
+#testLink:hover { text-decoration: underline }
+#testBanner { background: #fff1d3; color: #784708; border: 1px solid #eed6ac; border-radius: 14px; padding: 13px 18px; margin-bottom: 22px; font-size: 14px }
+[data-theme=dark] #testBanner { background: #342a1c; color: #ffce88; border-color: #58452d }
+#testBanner span { display: inline-block }
+#testBanner strong { margin-right: 12px }
+#testBanner a { color: inherit }
+#testControls label { margin-top: 14px }
+#testControls select { height: 42px }
+#testControls { order: initial }
 .pill { padding: 7px 13px; border: 1px solid var(--line); border-radius: 24px; background: var(--accent); font-size: 13px; font-weight: 550; color: var(--green) }
 #dot { width: 7px; height: 7px; border-radius: 50%; background: #249371 }
 #dot.off { background: #909d97 }
@@ -116,6 +127,9 @@ code, pre { display: block; font: 13px/1.6 ui-monospace, monospace; overflow-wra
 #offline .art { display: block; height: 214px }
 #offline > div:last-child { padding: 26px }
 .badge, .status:not(:empty) { background: var(--accent); color: var(--green); border-radius: 16px; font-size: 12px; font-weight: 650; padding: 4px 10px }
+.frame[data-result]:not([data-result=Succeeded]) .status { background: var(--inset); color: var(--muted) }
+.frame[data-result=Failed] .status:not(:empty) { background: #ffe6e5; color: #993031 }
+[data-theme=dark] .frame[data-result=Failed] .status:not(:empty) { background: #502b2d; color: #ffb1af }
 .timeline { margin-top: 14px }
 .timeline + .timeline { margin-top: 0 }
 .frame { position: relative; border: none; margin: 0; padding: 0; --tone: var(--green); --tint: var(--accent) }
@@ -198,6 +212,8 @@ button[aria-busy=true] { opacity: .65 }
   .brand svg { width: 28px }
   .actions button { padding: 8px; font-size: 13px }
   .actions .pill { display: none }
+  #testLink { font-size: 13px; padding: 6px 4px }
+  #testBanner { font-size: 13px; padding: 11px 13px; margin: 0 0 16px }
   #theme button { padding: 6px }
   .actions button { gap: 5px }
   .actions > button svg { display: none }

@@ -37,7 +37,7 @@ fn verify() -> Frame {
     }
 }
 
-pub fn build(wallet: &OpenWallet, actions: Vec<ActionFrame>) -> Result<(Vec<Frame>, Vec<usize>)> {
+pub fn build(proof: Frame, actions: Vec<ActionFrame>) -> Result<(Vec<Frame>, Vec<usize>)> {
     ensure!(
         (1..=MAX_FRAMES - 2).contains(&actions.len()),
         "Choose between 1 and {} actions",
@@ -47,7 +47,7 @@ pub fn build(wallet: &OpenWallet, actions: Vec<ActionFrame>) -> Result<(Vec<Fram
         !actions.last().unwrap().atomic,
         "The last frame cannot link to another frame"
     );
-    let mut frames = vec![wallet.proof_frame()?, verify()];
+    let mut frames = vec![proof, verify()];
     let mut calls = Vec::new();
     for action in actions {
         let index = frames.len();

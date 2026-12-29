@@ -66,6 +66,7 @@
     <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Framer</div>
     <div class="actions">
       <span class="pill"><i id="dot"></i><span id="network">Hegota devnet 1</span></span>
+      <a id="testLink" href="/test">Test mode</a>
       <div id="theme" class="segments" role="group" aria-label="Appearance">
         <button data-theme="light" title="Light mode" aria-label="Light mode"><svg><use href="#sun"/></svg></button>
         <button data-theme="system" title="Use system theme" aria-label="Use system theme"><svg><use href="#system"/></svg></button>
@@ -76,6 +77,10 @@
     </div>
   </header>
   <main>
+    <aside id="testBanner" class="row" hidden>
+      <div><strong>Test mode</strong><span>Simulated funds and receipts. Nothing is signed or sent.</span></div>
+      <a href="/">Exit test</a>
+    </aside>
     <div id="message" role="status" aria-live="polite" hidden></div>
     <section id="vault" class="panel" hidden>
       <aside class="artwork dark">
@@ -116,7 +121,7 @@
         <div class="stack">
           <div id="walletBalance" class="dark balance">
             <svg class="art" aria-hidden="true"><use href="#art"/></svg>
-            <div>Wallet balance</div>
+            <div id="balanceLabel">Wallet balance</div>
             <div class="value"><span id="balance">—</span> ETH</div>
             <button id="address" class="address" disabled><span id="addressText">No address</span><svg><use href="#copy"/></svg></button>
           </div>
@@ -129,6 +134,14 @@
               <select id="draftSigner"><option value="ethereum">Ethereum · secp256k1</option><option value="pq">leanSPHINCS</option></select>
               <button id="exitDraft" class="primary wide">Set up wallet</button>
             </div>
+          </section>
+          <section id="testControls" class="panel details" hidden>
+            <h2>Test settings</h2>
+            <label for="testSigner">Signing method</label>
+            <select id="testSigner"><option value="pq">leanSPHINCS</option><option value="ethereum">Ethereum · secp256k1</option></select>
+            <label for="testFailure">Simulated outcome</label>
+            <select id="testFailure"></select>
+            <small>Choose a failure to check which actions roll back or get skipped.</small>
           </section>
           <section id="details" class="panel details">
             <h2>Account details</h2>

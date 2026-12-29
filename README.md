@@ -8,6 +8,14 @@ Run `./run.sh` and open http://127.0.0.1:8141. The launcher runs `cargo run --lo
 
 Open http://127.0.0.1:8141/#builder to draft frames without a key or RPC. The draft stays in the tab during wallet setup. Reloading clears unsigned edits. The header switches between light, system and dark mode. Only the theme preference is saved in browser storage.
 
+## Test the UI
+
+Open [Test mode](http://127.0.0.1:8141/test) for a sample wallet with 10 simulated ETH and a five-frame batch. Choose a signing method and an outcome. Select **Review transaction**, **Simulate signature**, **Simulate send**, then **Check receipt**. Try failing frame #3 with **Atomic batch** on and off to compare the results.
+
+Test mode uses the local frame builder with placeholder proof bytes. It never opens a vault, contacts an RPC, signs, or broadcasts. Outcomes are scripted and contracts do not execute. The simulated balance deducts successful transfers and the maximum fee. **Reset test** restores the starting balance and sample frames. Reloading also clears the test session.
+
+## Tests
+
 Use `cargo +1.100 test --locked` to run the integration tests against the pinned Bogota EVM. They use an in-memory chain and a mock RPC.
 
 ## Set up a wallet

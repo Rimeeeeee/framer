@@ -67,9 +67,11 @@ async fn main() -> Result<()> {
             .build()?,
     }));
     let router = Router::new()
+        .route("/", get(index))
+        .route("/test", get(index))
         .route(
-            "/",
-            get(|| async { Html(include_str!("../ui/index.html")) }),
+            "/test/frames",
+            get(|| async { Json(frames::templates()) }).post(test_preview),
         )
         .route(
             "/wallet.css",
@@ -109,6 +111,35 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../ui/index.html"))
+}
+
+#[derive(Deserialize)]
+struct TestPreview {
+    frames: Vec<ActionFrame>,
+    ethereum: bool,
+    nonce: u64,
+    price: u64,
+    sender: Address,
+}
+
+// Stateless UI fixture. This handler has no access to the wallet, draft or RPC client.
+async fn test_preview(Json(req): Json<TestPreview>) -> ApiResult {
+    let (frames, calls) = frames::build(OpenWallet::proof_template(req.ethereum), req.frames)?;
+    let mut tx = TxEip8141 {
+        chain_id: 31337,
+        nonce: req.nonce,
+        sender: req.sender,
+        nonce_keys: Some(vec![]),
+        frames,
+        ..Default::default()
+    };
+    tx.fees.max_fee = U256::from(tx.gas_limit()) * U256::from(req.price);
+    tx.validate().map_err(anyhow::Error::from)?;
+    Ok(Json(frames::summary(&tx, &calls)?))
+}
+
 async fn guard(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -124,9 +155,18 @@ async fn guard(
     if !(valid_host && valid_origin && same_site && valid_post) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let testing = request.uri().path() == "/test";
     let mut response = next.run(request).await;
     let h = response.headers_mut();
     h.insert("content-security-policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'".parse().unwrap());
+    if testing {
+        h.append(
+            "content-security-policy",
+            format!("connect-src {ORIGIN}/test/frames; form-action 'none'")
+                .parse()
+                .unwrap(),
+        );
+    }
     h.insert("cache-control", "no-store".parse().unwrap());
     h.insert("x-content-type-options", "nosniff".parse().unwrap());
     response
@@ -554,7 +594,10 @@ async fn preview(app: &mut App, actions: Option<Vec<ActionFrame>>) -> Result<Val
             Some((old.nonce, old.fees)),
         )
     } else {
-        let (frames, calls) = frames::build(wallet, actions.context("No transaction to replace")?)?;
+        let (frames, calls) = frames::build(
+            wallet.proof_frame()?,
+            actions.context("No transaction to replace")?,
+        )?;
         (frames, calls, None)
     };
     let nonce: u64 = quantity(

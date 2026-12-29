@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 const text = (id, value) => { $(id).textContent = value; };
 const show = (id, visible) => { $(id).hidden = !visible; };
 const eth = (amount) => amount.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+const testing = location.pathname === "/test";
 let state, address, reviewed, connected = false, busy = false, importing = true;
 
 const preference = matchMedia("(prefers-color-scheme: dark)");
@@ -29,11 +30,15 @@ function message(value = "", error = false) {
   if (value && $("message").getBoundingClientRect().bottom < 0) $("message").scrollIntoView();
 }
 
-async function api(action, fields = {}) {
-  const response = await fetch("/api/action", {
+function api(action, fields = {}) {
+  if (testing) return testAction(action, fields);
+  return post("/api/action", { action, ...fields });
+}
+async function post(path, fields) {
+  const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Framer-Request": "1" },
-    body: JSON.stringify({ action, ...fields }),
+    body: JSON.stringify(fields),
   });
   if (response.status === 413) throw Error("The frame list and calldata exceed the 256 KiB request limit.");
   if (!response.headers.get("Content-Type")?.includes("application/json")) throw Error("Check each address and gas limit.");
@@ -66,6 +71,7 @@ function on(id, task) {
 
 function section(id) {
   for (const name of ["setup", "compose", "review", "receipt"]) show(name, name === id);
+  if (testing) $("testSigner").disabled = $("testFailure").disabled = id !== "compose";
   if (id === "compose") updateBuilder();
 }
 
@@ -74,6 +80,14 @@ const editors = () => [...$("actions").children];
 const field = (el, name) => el.querySelector('[name="' + name + '"]');
 const label = (el, selector, value) => { el.querySelector(selector).textContent = value; };
 const number = (value) => Number(value).toLocaleString();
+function toWei(value) {
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole + fraction.padEnd(18, "0"));
+}
+function fromWei(value) {
+  const digits = value.toString().padStart(19, "0");
+  return eth(digits.slice(0, -18) + "." + digits.slice(-18));
+}
 
 function heading(el, i, frame, subtitle) {
   const { mode, to, amount, data } = frame;
@@ -128,10 +142,14 @@ function timeline(id, frames, sender, receipts) {
       const r = receipts[i];
       const status = { "0x0": "Failed", "0x1": "Succeeded", "0x2": "Skipped" }[r?.status] || "Unknown";
       label(el, ".status", status);
+      el.dataset.result = status;
       if (r?.executionGasUsed != null) row("Execution used", number(r.executionGasUsed));
       if (r?.stateGasUsed != null) row("State used", number(r.stateGasUsed));
       if (status === "Failed") {
-        for (let j = start; j < i; j++) label(list.children[j], ".status", "Rolled back");
+        for (let j = start; j < i; j++) {
+          list.children[j].dataset.result = "Reverted";
+          label(list.children[j], ".status", "Rolled back");
+        }
       }
     }
     if (!f.atomic) {
@@ -180,12 +198,17 @@ function updateBuilder() {
     el.querySelector(".duplicate").disabled = full;
     el.querySelector(".link").hidden = !el.nextElementSibling;
     if (f.atomic) links++;
-    const [whole, fraction = ""] = f.amount.split(".");
-    if (/^[0-9]+(\.[0-9]{0,18})?$/.test(f.amount || "0")) wei += BigInt(whole + fraction.padEnd(18, "0"));
+    if (/^[0-9]+(\.[0-9]{0,18})?$/.test(f.amount || "0")) wei += toWei(f.amount);
     else valid = false;
   });
-  const digits = wei.toString().padStart(19, "0");
-  text("total", valid ? eth(digits.slice(0, -18) + "." + digits.slice(-18)) + " ETH" : "—");
+  text("total", valid ? fromWei(wei) + " ETH" : "—");
+  if (testing) {
+    const outcome = $("testFailure");
+    const previous = outcome.value;
+    outcome.replaceChildren(new Option("All frames succeed", ""));
+    items.forEach((el, i) => outcome.add(new Option("Fail #" + (i + 2) + " · " + el.querySelector("strong").textContent, i + 2)));
+    if (previous && Number(previous) < count) outcome.value = previous;
+  }
   $("atomic").indeterminate = links > 0 && links < items.length - 1;
   $("atomic").checked = links === items.length - 1;
   text("batchHelp", $("atomic").indeterminate ? "Linked frames roll back together. Separate groups run independently." :
@@ -193,7 +216,7 @@ function updateBuilder() {
     "Each action runs independently, even if an earlier action fails.");
 }
 
-function addFrame(source) {
+function addFrame(source, sample) {
   const el = $("frame").content.firstElementChild.cloneNode(true);
   el.querySelector(".body").append($("editor").content.cloneNode(true));
   if (source) {
@@ -233,7 +256,11 @@ function addFrame(source) {
     updateBuilder();
   };
   updateBuilder();
-  if (el.previousElementSibling) el.querySelector("summary").focus();
+  if (sample) {
+    for (const [name, value] of Object.entries(sample)) field(el, name).value = value;
+    field(el, "kind").onchange();
+    el.open = false;
+  } else if (el.previousElementSibling) el.querySelector("summary").focus();
 }
 $("actions").oninput = updateBuilder;
 $("compose").addEventListener("invalid", event => {
@@ -246,7 +273,7 @@ $("atomic").onchange = () => {
 on("add", () => addFrame());
 
 function prefix() {
-  const kind = state.unlocked ? (state.ethereum ? "ethereum" : "pq") : $("draftSigner").value;
+  const kind = testing || state.unlocked ? (state.ethereum ? "ethereum" : "pq") : $("draftSigner").value;
   timeline("prefix", [state.templates[kind], state.templates.verify], address);
 }
 $("draftSigner").onchange = prefix;
@@ -421,19 +448,28 @@ function review(p, signed = false) {
     p.replaces ? "The original can still be mined first. The replacement keeps the same frames and nonce." :
     p.frames.some(f => f.data != null) ? "Check each contract and its calldata. Framer does not simulate these calls." :
     "Signing saves this transaction locally. Sending is a separate step.");
+  if (testing) {
+    text("reviewChain", "Test mode");
+    text("sign", p.replaces ? "Simulate replacement" : "Simulate signature");
+    if (signed) text("reviewTitle", "Simulated signature");
+    text("reviewHelp", signed ? "Simulate sending, then check the receipt to apply the test result." :
+      $("testFailure").selectedOptions[0].text + ". The test deducts the maximum fee from the simulated balance.");
+  }
   $("reviewTitle").scrollIntoView({ block: "nearest" });
 }
 
 function receipt(result) {
   section("receipt");
   const frames = result.receipt.frameReceipts || [];
-  text("outcome", frames.length === result.frames.length && frames.every(f => f.status === "0x1")
-    ? "Transaction confirmed" : "Check frame results");
+  const success = frames.length === result.frames.length && frames.every(f => f.status === "0x1");
+  text("outcome", testing ? (success ? "Test succeeded" : "Test frame failed") :
+    success ? "Transaction confirmed" : "Check frame results");
   text("receiptHash", result.hash);
   timeline("frames", result.frames, result.sender, frames);
   text("rawReceipt", JSON.stringify(result.receipt, null, 2));
   $("actions").replaceChildren();
   $("atomic").checked = true;
+  $("outcome").scrollIntoView({ block: "nearest" });
 }
 
 on("vaultForm", async () => {
@@ -446,6 +482,7 @@ on("vaultForm", async () => {
 on("lock", async () => { await api("lock"); location.reload(); });
 on("connectForm", connect);
 on("refresh", () => {
+  if (testing) return location.reload();
   if (connected) return refresh();
   $("settings").open = true;
   $("rpc").focus();
@@ -465,20 +502,20 @@ on("attachForm", async () => {
   await refresh();
 });
 on("compose", async () => {
-  if (!state.unlocked || $("preview").disabled) return;
+  if ((!testing && !state.unlocked) || $("preview").disabled) return;
   review(await api("preview", { frames: editors().map(readAction) }));
 });
 on("edit", () => reviewed.replaces ? review(state.prepared, true) : section("compose"));
 on("sign", async () => {
-  message("Signing transaction…");
+  if (!testing) message("Signing transaction…");
   const p = await api("sign", { hash: reviewed.hash });
   message();
   review(p, true);
-  await load();
+  if (!testing) await load();
 });
 on("send", async () => {
   const result = await api("send", { hash: reviewed.hash });
-  if (result.pending) message("Transaction submitted. Check the receipt after mining.");
+  if (result.pending) message(testing ? "Simulated transaction pending. Select Check receipt for the result." : "Transaction submitted. Check the receipt after mining.");
   else receipt(result);
 });
 on("check", async () => {
@@ -487,7 +524,7 @@ on("check", async () => {
   else receipt(result);
 });
 on("bump", async () => review(await api("bump", { hash: reviewed.hash })));
-on("done", () => refresh(true));
+on("done", () => testing ? sampleBatch() : refresh(true));
 on("backup", async () => {
   const { vault } = await api("backup");
   const link = document.createElement("a");
@@ -497,7 +534,75 @@ on("backup", async () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   message("Encrypted backup downloaded. Store the password separately.");
 });
-load().then(() => {
+function sampleBatch() {
+  addFrame(null, { to: "0x" + "11".repeat(20), amount: "0.25" });
+  addFrame(null, { kind: "call", to: "0x" + "22".repeat(20), amount: "0.1", data: "0x12345678" });
+  addFrame(null, { kind: "default", to: "0x" + "33".repeat(20), data: "0xabcdef01" });
+  section("compose");
+  window.scrollTo(0, 0);
+}
+
+async function startTest() {
+  const response = await fetch("/test/frames");
+  if (!response.ok) throw Error("Unable to load test frames.");
+  state = { templates: await response.json(), nonce: 7, balance: toWei("10") };
+  document.title = "Framer · Test mode";
+  for (const id of ["testLink", "details", "offline", "hint"]) show(id, false);
+  for (const id of ["testControls", "workspace", "testBanner"]) show(id, true);
+  text("network", "Test mode");
+  text("refreshLabel", "Reset test");
+  text("balanceLabel", "Simulated balance");
+  text("balance", fromWei(state.balance));
+  text("send", "Simulate send");
+  text("done", "New test transaction");
+  $("preview").disabled = false;
+  $("testSigner").onchange = () => {
+    state.ethereum = $("testSigner").value === "ethereum";
+    account("0x" + (state.ethereum ? "44" : "55").repeat(20));
+    $("address").disabled = true;
+    $("address").title = "Sample address";
+  };
+  $("testSigner").onchange();
+  sampleBatch();
+}
+
+// The only request in this flow builds an unsigned preview using placeholder proof bytes.
+async function testAction(action, fields) {
+  const p = state.prepared;
+  if (action === "preview" || action === "bump") {
+    const price = action === "bump" ? Math.ceil(p.price * 1.125) : 3_000_000_000;
+    const frames = fields.frames || p.inputs;
+    const preview = await post("/test/frames", { frames, price, sender: address, ethereum: state.ethereum, nonce: state.nonce });
+    if (toWei(preview.amount) + toWei(preview.maxFee) > state.balance)
+      throw Error("Insufficient simulated balance for all frames and the maximum fee.");
+    return { ...preview, inputs: frames, price, replaces: p?.hash };
+  }
+  if (action === "sign") {
+    state.prepared = { ...reviewed, replaces: null, pending: false };
+    return state.prepared;
+  }
+  if (action === "send") {
+    p.pending = true;
+    return p;
+  }
+  if (action !== "receipt") throw Error("This action is unavailable in test mode.");
+  if (!p?.pending) throw Error("Simulate sending the transaction first.");
+  const failure = Number($("testFailure").value || -1);
+  let first = failure, last = failure;
+  while (p.frames[first - 1]?.atomic) first--;
+  while (p.frames[last]?.atomic) last++;
+  const frameReceipts = p.frames.map((f, i) => {
+    if (i < first || i > last) state.balance -= toWei(f.amount);
+    return { status: i === failure ? "0x0" : i > failure && i <= last ? "0x2" : "0x1" };
+  });
+  state.balance -= toWei(p.maxFee);
+  text("balance", fromWei(state.balance));
+  state.nonce++;
+  state.prepared = null;
+  return { ...p, pending: false, receipt: { simulated: true, transactionHash: p.hash, frameReceipts } };
+}
+
+(testing ? startTest() : load().then(() => {
   if (state.unlocked) return connect();
   if (location.hash === "#builder") explore();
-}).catch(err => message(err.message, true));
+})).catch(err => message(err.message, true));

@@ -197,6 +197,19 @@ async fn exercise_transfer(ethereum: bool) {
     let draft = preview(&mut app, Some(batch("0.1", "0x1234")))
         .await
         .unwrap();
+    let Json(sample) = test_preview(Json(TestPreview {
+        frames: batch("0.1", "0x1234"),
+        ethereum,
+        nonce: 7,
+        price: 3_000_000_000,
+        sender,
+    }))
+    .await
+    .map_err(|err| err.0)
+    .unwrap();
+    assert_eq!(sample["frames"], draft["frames"]);
+    assert_eq!(sample["nonce"], "7");
+    assert!(sample.get("raw").is_none());
     assert_eq!(draft["amount"], format_ether(parse_ether("0.6").unwrap()));
     assert_eq!(draft["frames"][3]["data"], "0x1234");
     assert_eq!(draft["frames"][4]["mode"], "Default");
@@ -339,7 +352,9 @@ async fn exercise_transfer(ethereum: bool) {
     if ethereum {
         let w = app.wallet.as_ref().unwrap();
         let mut failing = original;
-        failing.frames = frames::build(w, batch("0.1", "0x")).unwrap().0;
+        failing.frames = frames::build(w.proof_frame().unwrap(), batch("0.1", "0x"))
+            .unwrap()
+            .0;
         w.sign_transaction(&mut failing).unwrap();
         let mut evm = vm(sender, owner);
         let result = evm

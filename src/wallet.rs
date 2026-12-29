@@ -137,7 +137,12 @@ impl OpenWallet {
         }
     }
     pub fn proof_template(ethereum: bool) -> Frame {
-        Self::claim(ethereum, &[])
+        // Claim parsing requires a nonzero key even for an unsigned UI preview.
+        if ethereum {
+            Self::claim(true, Address::repeat_byte(0x44).into_word().as_slice())
+        } else {
+            Self::claim(false, &[0x55; LEANSPHINCS_PUBLIC_KEY_LENGTH])
+        }
     }
     fn claim(ethereum: bool, key: &[u8]) -> Frame {
         let (target, execution, key_len, signature_len) = if ethereum {
