@@ -92,6 +92,10 @@ async fn exercise_transfer(ethereum: bool) {
                     }
                     "eth_getBalance" => json!(format!("{:#x}", parse_ether("10").unwrap())),
                     "eth_maxPriorityFeePerGas" => json!("0x1"),
+                    "debug_traceTransaction" if request["params"][0] == json!(B256::ZERO) => {
+                        return Json(json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Tracing unavailable"}}));
+                    }
+                    "debug_traceTransaction" => request["params"].clone(),
                     "eth_getCode" => {
                         if request["params"][0] == json!(sender) {
                             json!(code)
@@ -372,6 +376,44 @@ async fn exercise_transfer(ethereum: bool) {
             evm.state_mut().account(&recipient).unwrap().balance(),
             parse_ether("0.3").unwrap()
         );
+    }
+    if ethereum {
+        let rpc = app.rpc.clone();
+        let state = Arc::new(Mutex::new(app));
+        let unavailable = trace(
+            State(state.clone()),
+            Json(TraceRequest {
+                rpc: rpc.clone(),
+                hash: B256::ZERO,
+                kind: TraceKind::Calls,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(unavailable.0.to_string().contains("Tracing unavailable"));
+        for (kind, tracer) in [
+            (TraceKind::Calls, json!("callTracer")),
+            (TraceKind::Steps, Value::Null),
+            (TraceKind::State, json!("prestateTracer")),
+        ] {
+            let Json(params) = trace(
+                State(state.clone()),
+                Json(TraceRequest {
+                    rpc: rpc.clone(),
+                    hash: genesis,
+                    kind,
+                }),
+            )
+            .await
+            .map_err(|e| e.0)
+            .unwrap();
+            assert_eq!(params[0], json!(genesis));
+            assert_eq!(params[1]["tracer"], tracer);
+            if tracer.is_null() {
+                assert_eq!(params[1]["enableMemory"], true);
+                assert!(params[1]["limit"].as_u64().unwrap() > 0);
+            }
+        }
     }
     server.abort();
     std::fs::remove_file(&path).unwrap();

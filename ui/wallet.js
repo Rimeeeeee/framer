@@ -34,8 +34,9 @@ function api(action, fields = {}) {
   if (testing) return testAction(action, fields);
   return post("/api/action", { action, ...fields });
 }
-async function post(path, fields) {
+async function post(path, fields, signal) {
   const response = await fetch(path, {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Framer-Request": "1" },
     body: JSON.stringify(fields),
@@ -103,8 +104,19 @@ function heading(el, i, frame, subtitle) {
   el.classList.toggle("linked", frame.atomic);
 }
 
+function frameOutcomes(frames, receipts) {
+  const statuses = { "0x0": "Failed", "0x1": "Succeeded", "0x2": "Skipped" };
+  const outcomes = frames.map((_, i) => statuses[receipts[i]?.status] || "Unknown");
+  for (let i = 0; i < outcomes.length; i++) {
+    if (outcomes[i] !== "Failed") continue;
+    for (let j = i - 1; frames[j]?.atomic; j--) outcomes[j] = "Rolled back";
+  }
+  return outcomes;
+}
+
 function timeline(id, frames, sender, receipts) {
   const list = $(id);
+  const outcomes = receipts && frameOutcomes(frames, receipts);
   list.replaceChildren();
   let start = 0;
   frames.forEach((f, i) => {
@@ -140,17 +152,11 @@ function timeline(id, frames, sender, receipts) {
     el.querySelector(".body").append(dl);
     if (receipts) {
       const r = receipts[i];
-      const status = { "0x0": "Failed", "0x1": "Succeeded", "0x2": "Skipped" }[r?.status] || "Unknown";
+      const status = outcomes[i];
       label(el, ".status", status);
       el.dataset.result = status;
       if (r?.executionGasUsed != null) row("Execution used", number(r.executionGasUsed));
       if (r?.stateGasUsed != null) row("State used", number(r.stateGasUsed));
-      if (status === "Failed") {
-        for (let j = start; j < i; j++) {
-          list.children[j].dataset.result = "Reverted";
-          label(list.children[j], ".status", "Rolled back");
-        }
-      }
     }
     if (!f.atomic) {
       if (i > start) label(list.children[start], ".mode", "#" + start + " · " + frames[start].mode + " · Atomic through #" + i);
@@ -465,6 +471,7 @@ function receipt(result) {
   text("outcome", testing ? (success ? "Test succeeded" : "Test frame failed") :
     success ? "Transaction confirmed" : "Check frame results");
   text("receiptHash", result.hash);
+  $("debugReceipt").onclick = () => openDebugger(result);
   timeline("frames", result.frames, result.sender, frames);
   text("rawReceipt", JSON.stringify(result.receipt, null, 2));
   $("actions").replaceChildren();

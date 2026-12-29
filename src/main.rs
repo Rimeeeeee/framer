@@ -10,7 +10,7 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
     response::{Html, IntoResponse},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use frames::ActionFrame;
 use serde::Deserialize;
@@ -70,28 +70,31 @@ async fn main() -> Result<()> {
         .route("/", get(index))
         .route("/test", get(index))
         .route(
+            "/framer.svg",
+            asset("image/svg+xml", include_str!("../ui/framer.svg")),
+        )
+        .route(
+            "/favicon.svg",
+            asset("image/svg+xml", include_str!("../ui/favicon.svg")),
+        )
+        .route(
+            "/debugger.js",
+            asset("text/javascript", include_str!("../ui/debugger.js")),
+        )
+        .route(
             "/test/frames",
             get(|| async { Json(frames::templates()) }).post(test_preview),
         )
         .route(
             "/wallet.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css")],
-                    include_str!("../ui/wallet.css"),
-                )
-            }),
+            asset("text/css", include_str!("../ui/wallet.css")),
         )
         .route(
             "/wallet.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript")],
-                    include_str!("../ui/wallet.js"),
-                )
-            }),
+            asset("text/javascript", include_str!("../ui/wallet.js")),
         )
         .route("/api/status", get(status))
+        .route("/api/trace", post(trace))
         .route("/api/action", post(action))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(axum::middleware::from_fn(guard))
@@ -109,6 +112,10 @@ async fn main() -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+fn asset(mime: &'static str, body: &'static str) -> MethodRouter<Shared> {
+    get(move || async move { ([("content-type", mime)], body) })
 }
 
 async fn index() -> Html<&'static str> {
@@ -299,17 +306,68 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
     };
     Ok(response)
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TraceKind {
+    Calls,
+    Steps,
+    State,
+}
+
+#[derive(Deserialize)]
+struct TraceRequest {
+    rpc: String,
+    hash: B256,
+    kind: TraceKind,
+}
+
+async fn trace(State(state): State<Shared>, Json(req): Json<TraceRequest>) -> ApiResult {
+    if !reqwest::Url::parse(&req.rpc).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
+        return Err(anyhow::anyhow!("Use an HTTP or HTTPS RPC URL").into());
+    }
+    let options = match req.kind {
+        TraceKind::Calls => json!({"tracer":"callTracer","tracerConfig":{"withLog":true}}),
+        TraceKind::Steps => json!({"enableMemory":true,"enableReturnData":true,"limit":1_000_000}),
+        TraceKind::State => json!({"tracer":"prestateTracer","tracerConfig":{"diffMode":true}}),
+    };
+    // Tracing may be slow. Never hold the wallet lock during the request.
+    let client = state.lock().await.client.clone();
+    let result = request_rpc(
+        &client,
+        req.rpc.as_str(),
+        "debug_traceTransaction",
+        json!([req.hash, options]),
+    )
+    .await?;
+    Ok(Json(result))
+}
+
 async fn rpc(app: &App, method: &str, params: Value) -> Result<Value> {
-    let response: Value = app
-        .client
-        .post(&app.rpc)
+    request_rpc(&app.client, &app.rpc, method, params).await
+}
+
+async fn request_rpc(
+    client: &reqwest::Client,
+    url: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    let mut response = client
+        .post(url)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
         .context("Could not reach the RPC")?
-        .error_for_status()?
-        .json()
-        .await?;
+        .error_for_status()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= 8 * 1024 * 1024,
+            "RPC response exceeds 8 MiB"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    let mut response: Value = serde_json::from_slice(&bytes)?;
     if let Some(error) = response.get("error") {
         bail!(
             "{method}: {}",
@@ -319,8 +377,8 @@ async fn rpc(app: &App, method: &str, params: Value) -> Result<Value> {
         );
     }
     response
-        .get("result")
-        .cloned()
+        .get_mut("result")
+        .map(Value::take)
         .context("RPC response has no result")
 }
 fn quantity(value: &Value) -> Result<U256> {

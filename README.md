@@ -14,6 +14,16 @@ Open [Test mode](http://127.0.0.1:8141/test) for a sample wallet with 10 simulat
 
 Test mode uses the local frame builder with placeholder proof bytes. It never opens a vault, contacts an RPC, signs, or broadcasts. Outcomes are scripted and contracts do not execute. The simulated balance deducts successful transfers and the maximum fee. **Reset test** restores the starting balance and sample frames. Reloading also clears the test session.
 
+## Inspect a transaction
+
+Open **Debugger** from the header. Enter a mined transaction hash and a trusted RPC URL that supports `debug_traceTransaction`. You can do this with the wallet locked. **Inspect transaction** on a receipt loads its hash and uses the wallet’s RPC. Framer requests each trace when you open its tab.
+
+- **Calls** shows the call tree, the selected call’s parents, gas, input, output, logs and errors. Frame labels appear when the top-level calls match the receipt in order and target.
+- **Opcodes** shows the program counter, depth, gas, stack, memory and storage reported by the node. Large traces may be truncated. Framer requests a logger limit of 1,000,000 and rejects RPC responses over 8 MiB.
+- **State changes** compares accounts and storage slots from the node’s prestate tracer in diff mode.
+
+**Save JSON** exports loaded traces. **Open JSON** reads a saved bundle or a single tracer result locally. In test mode, **Debugger** opens a scripted nested revert. Simulated receipts show only the frame outcomes because no contract bytecode ran.
+
 ## Tests
 
 Use `cargo +1.100 test --locked` to run the integration tests against the pinned Bogota EVM. They use an in-memory chain and a mock RPC.

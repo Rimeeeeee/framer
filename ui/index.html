@@ -4,17 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Framer · Hegota wallet</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/wallet.css">
   <script src="/wallet.js" defer></script>
+  <script src="/debugger.js" defer></script>
 </head>
 <body>
   <svg class="library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <defs>
-      <symbol id="mark" viewBox="0 0 36 36">
-        <path fill="currentColor" d="M1 11 18 2l17 9-17 9z"/>
-        <path fill="#168971" d="m1 18 5-2.65 12 6.4 12-6.4L35 18l-17 9z"/>
-        <path fill="#54c79e" d="m1 25 5-2.65 12 6.4 12-6.4L35 25l-17 9z"/>
-      </symbol>
       <symbol id="key" viewBox="0 0 24 24"><path d="M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2z"/><circle cx="17" cy="7" r="1"/></symbol>
       <symbol id="padlock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
       <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
@@ -63,10 +60,11 @@
     </defs>
   </svg>
   <header>
-    <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Framer</div>
+    <svg class="brand" viewBox="0 0 167 40" role="img" aria-label="Framer"><use href="/framer.svg#wordmark"/></svg>
     <div class="actions">
       <span class="pill"><i id="dot"></i><span id="network">Hegota devnet 1</span></span>
       <a id="testLink" href="/test">Test mode</a>
+      <button id="openDebug" class="quiet"><svg><use href="#call"/></svg>Debugger</button>
       <div id="theme" class="segments" role="group" aria-label="Appearance">
         <button data-theme="light" title="Light mode" aria-label="Light mode"><svg><use href="#sun"/></svg></button>
         <button data-theme="system" title="Use system theme" aria-label="Use system theme"><svg><use href="#system"/></svg></button>
@@ -216,6 +214,7 @@
           <section id="receipt" hidden>
             <h2 id="outcome"></h2>
             <code id="receiptHash"></code>
+            <button id="debugReceipt" class="outline wide"><svg><use href="#call"/></svg>Inspect transaction</button>
             <div id="frames" class="timeline"></div>
             <details><summary>Full receipt</summary><pre id="rawReceipt"></pre></details>
             <button id="done" class="primary wide">Back to wallet</button>
@@ -224,6 +223,45 @@
       </div>
     </section>
   </main>
+  <dialog id="debug" aria-labelledby="debugTitle" class="panel">
+    <div class="row">
+      <h2 id="debugTitle"><svg><use href="#call"/></svg>Transaction debugger</h2>
+      <button id="closeDebug" aria-label="Close debugger">×</button>
+    </div>
+    <form id="traceForm">
+      <label>RPC URL<input type="url" id="traceRpc" required autocomplete="off"></label>
+      <label>Transaction hash<input id="traceHash" pattern="0x[0-9a-fA-F]{64}" placeholder="0x…" required autocomplete="off" spellcheck="false"></label>
+      <button class="primary">Load trace</button>
+    </form>
+    <div class="row debugTools">
+      <div class="segments" id="traceTabs" role="group" aria-label="Trace type">
+        <button data-kind="calls">Calls</button>
+        <button data-kind="steps">Opcodes</button>
+        <button data-kind="state">State changes</button>
+      </div>
+      <div class="actions">
+        <button class="quiet" id="sampleTrace">Example</button>
+        <button class="quiet" id="importTrace">Open JSON</button>
+        <input type="file" id="traceFile" accept=".json,application/json" hidden>
+        <button class="outline" id="exportTrace" disabled><svg><use href="#download"/></svg>Save JSON</button>
+      </div>
+    </div>
+    <p id="traceSource"></p>
+    <p id="traceMessage" role="status" hidden></p>
+    <div id="traceContent" hidden>
+      <div class="row traceNav">
+        <input id="traceFilter" type="search" aria-label="Filter trace" placeholder="Filter calls">
+        <button id="tracePrev" class="outline" aria-label="Previous item">←</button>
+        <span id="tracePosition"></span>
+        <button id="traceNext" class="outline" aria-label="Next item">→</button>
+        <button class="quiet" id="traceFailure">Next error</button>
+      </div>
+      <div class="traceGrid">
+        <div id="traceList" aria-label="Trace entries"></div>
+        <section id="traceDetail" aria-label="Selected trace entry"></section>
+      </div>
+    </div>
+  </dialog>
   <template id="frame">
     <details class="frame">
       <summary>
