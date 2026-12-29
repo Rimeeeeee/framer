@@ -11,7 +11,7 @@
   <svg class="library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <symbol id="mark" viewBox="0 0 36 36">
-        <path fill="#123e37" d="M1 11 18 2l17 9-17 9z"/>
+        <path fill="currentColor" d="M1 11 18 2l17 9-17 9z"/>
         <path fill="#168971" d="m1 18 5-2.65 12 6.4 12-6.4L35 18l-17 9z"/>
         <path fill="#54c79e" d="m1 25 5-2.65 12 6.4 12-6.4L35 25l-17 9z"/>
       </symbol>
@@ -23,6 +23,14 @@
       <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2c3 2 6 3 9 3 0 10-3 14-9 17C6 19 3 15 3 5c3 0 6-1 9-3Z"/><path d="m8 12 3 3 5-6"/></symbol>
       <symbol id="sync" viewBox="0 0 24 24"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6m6 5a9 9 0 0 1-16 4l-2-3m0 6v-6h6"/></symbol>
       <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+      <symbol id="moon" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></symbol>
+      <symbol id="system" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+      <symbol id="call" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+      <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M21 3 10 14m11-11-7 18-4-7-7-4Z"/></symbol>
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18m-12 0V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
       <linearGradient id="rim" x2="1" y2=".1">
         <stop stop-color="#39ae95"/><stop offset=".46" stop-color="#12675f"/>
         <stop offset=".5" stop-color="#78e2bc"/><stop offset=".56" stop-color="#0d584e"/><stop offset="1" stop-color="#46b89e"/>
@@ -58,6 +66,11 @@
     <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Framer</div>
     <div class="actions">
       <span class="pill"><i id="dot"></i><span id="network">Hegota devnet 1</span></span>
+      <div id="theme" class="segments" role="group" aria-label="Appearance">
+        <button data-theme="light" title="Light mode" aria-label="Light mode"><svg><use href="#sun"/></svg></button>
+        <button data-theme="system" title="Use system theme" aria-label="Use system theme"><svg><use href="#system"/></svg></button>
+        <button data-theme="dark" title="Dark mode" aria-label="Dark mode"><svg><use href="#moon"/></svg></button>
+      </div>
       <button id="backup" class="quiet" hidden><svg><use href="#download"/></svg>Backup</button>
       <button id="lock" class="outline" hidden><svg><use href="#padlock"/></svg>Lock</button>
     </div>
@@ -94,19 +107,30 @@
           <button type="button" class="reveal" aria-label="Show password" aria-pressed="false"><svg><use href="#eye"/></svg></button>
         </div>
         <button class="primary wide" id="vaultSubmit"><span id="submitLabel">Import wallet</span><svg><use href="#arrow"/></svg></button>
+        <button type="button" class="quiet wide" id="explore">Open frame builder without a wallet</button>
       </form>
     </section>
     <section id="workspace" hidden>
-      <div class="row heading"><h1>Wallet</h1><button id="refresh" class="outline"><svg><use href="#sync"/></svg><span id="refreshLabel">Refresh</span></button></div>
+      <div class="row heading"><h1>Frame builder</h1><button id="refresh" class="outline"><svg><use href="#sync"/></svg><span id="refreshLabel">Refresh</span></button></div>
       <div class="columns">
         <div class="stack">
-          <div class="dark balance">
+          <div id="walletBalance" class="dark balance">
             <svg class="art" aria-hidden="true"><use href="#art"/></svg>
             <div>Wallet balance</div>
             <div class="value"><span id="balance">—</span> ETH</div>
             <button id="address" class="address" disabled><span id="addressText">No address</span><svg><use href="#copy"/></svg></button>
           </div>
-          <section class="panel details">
+          <section id="offline" class="panel" hidden>
+            <div class="dark"><svg class="art" aria-hidden="true"><use href="#art"/></svg></div>
+            <div>
+              <h2>Offline draft</h2>
+              <p>Choose a signer to preview the proof. Connect a wallet to review fees and sign.</p>
+              <label for="draftSigner">Signing method</label>
+              <select id="draftSigner"><option value="ethereum">Ethereum · secp256k1</option><option value="pq">leanSPHINCS</option></select>
+              <button id="exitDraft" class="primary wide">Set up wallet</button>
+            </div>
+          </section>
+          <section id="details" class="panel details">
             <h2>Account details</h2>
             <dl>
               <div><dt>Signer</dt><dd id="signer"></dd></div>
@@ -143,39 +167,43 @@
             </div>
           </section>
           <form id="compose">
-            <h2>Send ETH</h2>
-            <label for="to">Recipient address</label>
-            <input id="to" placeholder="0x…" required spellcheck="false" autocomplete="off" pattern="0x[0-9a-fA-F]{40}">
-            <small>Transfers to addresses without contract code only.</small>
-            <label for="amount">Amount</label>
-            <div class="input"><input id="amount" inputmode="decimal" required placeholder="0.00" pattern="[0-9]+([.][0-9]{1,18})?"><b>ETH</b></div>
+            <div class="row"><h2>Transaction</h2><span id="count" class="badge"></span></div>
+            <div id="batch" hidden>
+              <label><input type="checkbox" id="atomic" checked>Atomic batch</label>
+              <small id="batchHelp"></small>
+            </div>
+            <div id="prefix" class="timeline"></div>
+            <div id="actions" class="timeline"></div>
+            <button type="button" class="outline wide" id="add"><svg><use href="#plus"/></svg>Add frame</button>
+            <div class="row total"><span>Total value</span><strong id="total"></strong></div>
             <p class="hint" id="hint">Review the maximum fee before signing.</p>
-            <button class="primary wide" id="preview" disabled>Review transfer<svg><use href="#arrow"/></svg></button>
+            <button class="primary wide" id="preview" disabled>Review transaction<svg><use href="#arrow"/></svg></button>
           </form>
           <section id="review" hidden>
-            <h2 id="reviewTitle">Review transfer</h2>
+            <h2 id="reviewTitle">Review transaction</h2>
+            <div id="reviewFrames" class="timeline"></div>
             <dl>
-              <div><dt>Amount</dt><dd id="reviewAmount"></dd></div>
-              <div><dt>Recipient</dt><dd id="reviewTo"></dd></div>
+              <div><dt>Total value</dt><dd id="reviewAmount"></dd></div>
               <div><dt>Network</dt><dd id="reviewChain"></dd></div>
               <div><dt>Maximum fee</dt><dd id="reviewFee"></dd></div>
+              <div><dt>Gas limit</dt><dd id="reviewGas"></dd></div>
               <div><dt>Nonce</dt><dd id="reviewNonce"></dd></div>
             </dl>
             <p id="reviewHelp" class="note"></p>
             <div id="unsigned">
-              <button id="sign" class="primary wide">Sign transfer</button>
-              <button id="edit" class="quiet wide">Edit transfer</button>
+              <button id="sign" class="primary wide">Sign transaction</button>
+              <button id="edit" class="quiet wide">Edit frames</button>
             </div>
             <div id="signed" hidden>
               <code id="reviewHash"></code>
-              <button id="send" class="primary wide">Send transfer</button>
+              <button id="send" class="primary wide">Send transaction</button>
               <div class="row"><button id="check" class="quiet">Check receipt</button><button id="bump" class="quiet">Update fee</button></div>
             </div>
           </section>
           <section id="receipt" hidden>
             <h2 id="outcome"></h2>
             <code id="receiptHash"></code>
-            <dl id="frames"></dl>
+            <div id="frames" class="timeline"></div>
             <details><summary>Full receipt</summary><pre id="rawReceipt"></pre></details>
             <button id="done" class="primary wide">Back to wallet</button>
           </section>
@@ -183,5 +211,40 @@
       </div>
     </section>
   </main>
+  <template id="frame">
+    <details class="frame">
+      <summary>
+        <span class="node"><svg><use/></svg></span>
+        <span class="caption"><span class="mode"></span><strong></strong><span class="sub"></span></span>
+        <span class="status"></span><svg class="chevron"><use href="#chevron"/></svg>
+      </summary>
+      <div class="body"></div>
+    </details>
+  </template>
+  <template id="editor">
+    <div class="row tools">
+      <label>Action<select name="kind">
+        <option value="transfer">Send ETH</option>
+        <option value="call">Contract call</option>
+        <option value="default">Entry point call</option>
+      </select></label>
+      <button type="button" class="up" title="Move up" aria-label="Move up"><svg><use href="#chevron"/></svg></button>
+      <button type="button" class="down" title="Move down" aria-label="Move down"><svg><use href="#chevron"/></svg></button>
+      <button type="button" class="duplicate" title="Duplicate frame" aria-label="Duplicate frame"><svg><use href="#copy"/></svg></button>
+      <button type="button" class="remove" title="Remove frame" aria-label="Remove frame"><svg><use href="#trash"/></svg></button>
+    </div>
+    <small class="kindHelp"></small>
+    <label><span class="targetLabel">Recipient address</span><input name="to" placeholder="0x…" required spellcheck="false" autocomplete="off" pattern="0x[0-9a-fA-F]{40}"></label>
+    <label>Amount<div class="input"><input name="amount" inputmode="decimal" required placeholder="0.00" pattern="[0-9]+([.][0-9]{1,18})?" maxlength="79"><b>ETH</b></div></label>
+    <label>Calldata<textarea name="data" spellcheck="false" rows="2" placeholder="0x"></textarea></label>
+    <details class="limits">
+      <summary>Gas limits</summary>
+      <div class="row">
+        <label>Execution gas<input name="execution" inputmode="numeric" required pattern="[0-9]{1,9}" value="30000"></label>
+        <label>State gas<input name="state" inputmode="numeric" required pattern="[0-9]{1,9}" value="500000"></label>
+      </div>
+    </details>
+    <label class="link"><input type="checkbox" name="atomic" checked>Run atomically with next frame</label>
+  </template>
 </body>
 </html>

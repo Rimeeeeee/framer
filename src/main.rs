@@ -1,12 +1,9 @@
+mod frames;
 mod wallet;
 
 use alloy_consensus::TxEip8141;
-use alloy_eips::Decodable2718;
-use alloy_eips::eip8141::{Frame, FrameLimits, FrameMode, TransactionFees};
-use alloy_primitives::{
-    Address, B256, U256, hex,
-    utils::{format_ether, parse_ether},
-};
+use alloy_eips::eip8141::TransactionFees;
+use alloy_primitives::{Address, B256, U256, hex, utils::format_ether};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
@@ -15,6 +12,7 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{get, post},
 };
+use frames::ActionFrame;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -31,6 +29,7 @@ struct App {
 }
 struct Draft {
     tx: TxEip8141,
+    calls: Vec<usize>,
     genesis: B256,
     replaces: Option<B256>,
 }
@@ -92,7 +91,7 @@ async fn main() -> Result<()> {
         )
         .route("/api/status", get(status))
         .route("/api/action", post(action))
-        .layer(DefaultBodyLimit::max(32_768))
+        .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(axum::middleware::from_fn(guard))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8141")
@@ -135,16 +134,20 @@ async fn guard(
 
 async fn status(State(state): State<Shared>) -> ApiResult {
     let app = state.lock().await;
-    Ok(Json(view(&app)))
+    Ok(Json(view(&app)?))
 }
-fn view(app: &App) -> Value {
-    json!({"exists": app.path.exists(), "unlocked": app.wallet.is_some(), "rpc": app.rpc,
+fn view(app: &App) -> Result<Value> {
+    let prepared = app.wallet.as_ref().and_then(|w| w.data.prepared.as_ref());
+    Ok(
+        json!({"exists": app.path.exists(), "unlocked": app.wallet.is_some(), "rpc": app.rpc,
+        "templates": frames::templates(),
         "ethereum": app.wallet.as_ref().is_some_and(|w| w.data.ethereum),
         "address": app.wallet.as_ref().and_then(|w| w.ethereum_address().ok().flatten()),
         "publicKey": app.wallet.as_ref().filter(|w| !w.data.ethereum).map(|w| hex::encode_prefixed(w.public_key())),
         "used": app.wallet.as_ref().map(|w| w.data.used), "budget": wallet::SIGNING_BUDGET,
         "accounts": app.wallet.as_ref().map(|w| &w.data.accounts),
-        "prepared": app.wallet.as_ref().and_then(|w| w.data.prepared.as_ref())})
+        "prepared": prepared.map(Prepared::review).transpose()?}),
+    )
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,8 +157,7 @@ struct Action {
     private_key: Option<String>,
     rpc: Option<String>,
     address: Option<String>,
-    to: Option<String>,
-    amount: Option<String>,
+    frames: Option<Vec<ActionFrame>>,
     hash: Option<String>,
 }
 impl Action {
@@ -189,12 +191,12 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
             } else {
                 Vault::open(&app.path, &password)?
             });
-            view(&app)
+            view(&app)?
         }
         "lock" => {
             app.draft = None;
             app.wallet = None;
-            view(&app)
+            view(&app)?
         }
         "connect" => {
             let rpc = req.text(&req.rpc, "an RPC URL")?;
@@ -228,15 +230,7 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
             )
             .await?
         }
-        "preview" => {
-            preview(
-                &mut app,
-                req.text(&req.to, "a recipient address")?.parse()?,
-                req.text(&req.amount, "an ETH amount")?,
-                false,
-            )
-            .await?
-        }
+        "preview" => preview(&mut app, Some(req.frames.context("Add a frame")?)).await?,
         "bump" => {
             let previous = app
                 .wallet
@@ -244,13 +238,13 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
                 .context("Unlock your wallet")?
                 .data
                 .prepared
-                .clone()
-                .context("Review a transfer first")?;
+                .as_ref()
+                .context("Review a transaction first")?;
             ensure!(
                 req.text(&req.hash, "the reviewed hash")?.parse::<B256>()? == previous.hash,
-                "The reviewed transfer changed"
+                "The reviewed transaction changed"
             );
-            preview(&mut app, previous.to, &previous.amount, true).await?
+            preview(&mut app, None).await?
         }
         "sign" => sign(&mut app, req.text(&req.hash, "the preview hash")?.parse()?).await?,
         "send" => {
@@ -375,7 +369,7 @@ async fn attach(app: &mut App, address: Address) -> Result<Value> {
             .data
             .prepared
             .is_none(),
-        "Finish the outstanding transfer and refresh before attaching another account"
+        "Finish the outstanding transaction and refresh before attaching another account"
     );
     check_code(app, address).await?;
     let (chain_id, genesis) = identity(app).await?;
@@ -495,45 +489,74 @@ async fn refresh(app: &mut App) -> Result<Value> {
     )
 }
 
-async fn check_transfer(
-    app: &App,
-    sender: Address,
-    to: Address,
-    value: U256,
-    max_fee: U256,
-) -> Result<()> {
+async fn check_actions(app: &App, tx: &TxEip8141, calls: &[usize]) -> Result<()> {
+    let mut targets = std::collections::HashMap::new();
+    for (i, frame) in tx.frames.iter().enumerate().skip(2) {
+        let target = frame.resolved_target(tx.sender);
+        let call = calls.contains(&i);
+        if let Some(previous) = targets.insert(target, call) {
+            ensure!(
+                previous == call,
+                "Use the same action type for this address in frame {i}"
+            );
+            continue;
+        }
+        let code = rpc(app, "eth_getCode", json!([target, "latest"])).await?;
+        let code = code.as_str().context("Invalid RPC code response")?;
+        if call {
+            ensure!(
+                !hex::decode(code)?.is_empty(),
+                "Frame {i} needs a deployed contract"
+            );
+        } else {
+            ensure!(
+                code == "0x",
+                "Frame {i} targets contract code. Choose a contract call."
+            );
+        }
+    }
+    let balance = quantity(&rpc(app, "eth_getBalance", json!([tx.sender, "latest"])).await?)?;
     ensure!(
-        rpc(app, "eth_getCode", json!([to, "latest"])).await? == "0x",
-        "Choose a recipient without contract code"
-    );
-    let balance = quantity(&rpc(app, "eth_getBalance", json!([sender, "latest"])).await?)?;
-    ensure!(
-        balance >= value.checked_add(max_fee).context("Amount overflow")?,
-        "Insufficient balance for the amount and maximum fee"
+        balance
+            >= frames::total(tx)?
+                .checked_add(tx.fees.max_fee)
+                .context("Amount overflow")?,
+        "Insufficient balance for all frames and the maximum fee"
     );
     Ok(())
 }
 
-async fn preview(app: &mut App, to: Address, amount: &str, replace: bool) -> Result<Value> {
+async fn preview(app: &mut App, actions: Option<Vec<ActionFrame>>) -> Result<Value> {
     app.draft = None;
-    ensure!(!to.is_zero(), "Enter a nonzero recipient");
     let account = current(app).await?;
     ensure!(!account.address.is_zero(), "Wait for wallet deployment");
     check_code(app, account.address).await?;
-    let previous = app.wallet.as_ref().unwrap().data.prepared.clone();
-    if let Some(previous) = previous.as_ref() {
+    let wallet = app.wallet.as_ref().unwrap();
+    let previous = wallet.data.prepared.as_ref();
+    let (frames, calls, old) = if let Some(previous) = previous {
         ensure!(
             previous.chain_id == account.chain_id && previous.genesis == account.genesis,
-            "Return to the network of the signed transfer and refresh its receipt first"
+            "Return to the network of the signed transaction and refresh its receipt first"
         );
         ensure!(
-            replace && to == previous.to && parse_ether(amount)? == parse_ether(&previous.amount)?,
-            "A signed transfer is outstanding. Submit it or wait for its receipt before preparing another."
+            actions.is_none(),
+            "A signed transaction is outstanding. Check its receipt first."
         );
-    }
-    let value =
-        parse_ether(amount).context("Enter an ETH amount with at most 18 decimal places")?;
-    ensure!(value > U256::ZERO, "Amount must be greater than zero");
+        let mut old = previous.transaction()?;
+        ensure!(
+            old.sender == account.address && !old.frames.is_empty(),
+            "Invalid saved transaction"
+        );
+        old.frames[0] = wallet.proof_frame()?;
+        (
+            old.frames,
+            previous.calls.clone(),
+            Some((old.nonce, old.fees)),
+        )
+    } else {
+        let (frames, calls) = frames::build(wallet, actions.context("No transaction to replace")?)?;
+        (frames, calls, None)
+    };
     let nonce: u64 = quantity(
         &rpc(
             app,
@@ -546,55 +569,25 @@ async fn preview(app: &mut App, to: Address, amount: &str, replace: bool) -> Res
     let block = rpc(app, "eth_getBlockByNumber", json!(["latest", false])).await?;
     let base_fee = quantity(&block["baseFeePerGas"])?;
     let mut tip = quantity(&rpc(app, "eth_maxPriorityFeePerGas", json!([])).await?)?;
-    let old = if replace {
-        Some(TxEip8141::decode_2718_exact(&hex::decode(
-            &previous.as_ref().context("No transfer to replace")?.raw,
-        )?)?)
-    } else {
-        None
-    };
     let bump = |value: U256| {
         value
             .checked_mul(U256::from(1125))
             .and_then(|v| (v / U256::from(1000)).checked_add(U256::ONE))
             .context("Fee overflow")
     };
-    if let Some(old) = old.as_ref() {
+    if let Some((previous_nonce, fees)) = &old {
         ensure!(
-            old.nonce == nonce,
-            "The previous transfer has been mined. Refresh the wallet"
+            *previous_nonce == nonce,
+            "The previous transaction has been mined. Refresh the wallet"
         );
-        tip = tip.max(bump(old.fees.max_priority_fee_per_gas)?);
+        tip = tip.max(bump(fees.max_priority_fee_per_gas)?);
     }
-    let proof_frame = app.wallet.as_ref().unwrap().proof_frame()?;
-    // A fresh recipient may require state gas. Reserve it separately from execution.
     let mut tx = TxEip8141 {
         chain_id: account.chain_id,
         nonce,
         sender: account.address,
         nonce_keys: Some(vec![]),
-        frames: vec![
-            proof_frame,
-            Frame {
-                mode: FrameMode::Verify,
-                flags: 3,
-                limits: FrameLimits {
-                    execution: 10_000,
-                    state: 0,
-                },
-                ..Default::default()
-            },
-            Frame {
-                mode: FrameMode::Sender,
-                target: to.into(),
-                limits: FrameLimits {
-                    execution: 30_000,
-                    state: 500_000,
-                },
-                value,
-                ..Default::default()
-            },
-        ],
+        frames,
         ..Default::default()
     };
     let mut max_fee = base_fee
@@ -603,21 +596,25 @@ async fn preview(app: &mut App, to: Address, amount: &str, replace: bool) -> Res
         .context("Fee overflow")?
         .checked_mul(U256::from(tx.gas_limit()))
         .context("Fee overflow")?;
-    if let Some(old) = old {
-        max_fee = max_fee.max(bump(old.fees.max_fee)?);
+    if let Some((_, fees)) = old {
+        max_fee = max_fee.max(bump(fees.max_fee)?);
     }
     tx.fees = TransactionFees {
         max_priority_fee_per_gas: tip,
         max_fee,
     };
     tx.validate()?;
-    check_transfer(app, tx.sender, to, value, max_fee).await?;
+    ensure!(
+        tx.eip2718_encoded_length() <= 128 * 1024,
+        "The encoded transaction exceeds the default 128 KiB pool limit"
+    );
+    check_actions(app, &tx, &calls).await?;
     let replaces = previous.map(|p| p.hash);
-    let summary = json!({"hash":tx.tx_hash(),"to":to,"amount":format_ether(value),
-        "maxFee":format_ether(max_fee),"chainId":account.chain_id,"nonce":nonce,
-        "gas":tx.gas_limit(),"replaces":replaces});
+    let mut summary = frames::summary(&tx, &calls)?;
+    summary["replaces"] = json!(replaces);
     app.draft = Some(Draft {
         tx,
+        calls,
         genesis: account.genesis,
         replaces,
     });
@@ -625,7 +622,10 @@ async fn preview(app: &mut App, to: Address, amount: &str, replace: bool) -> Res
 }
 
 async fn sign(app: &mut App, hash: B256) -> Result<Value> {
-    let draft = app.draft.as_ref().context("Review your transfer again")?;
+    let draft = app
+        .draft
+        .as_ref()
+        .context("Review your transaction again")?;
     let tx = &draft.tx;
     let account = current(app).await?;
     let w = app.wallet.as_ref().context("Unlock your wallet")?;
@@ -635,20 +635,17 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
             && account.genesis == draft.genesis
             && account.address == tx.sender
             && w.data.prepared.as_ref().map(|p| p.hash) == draft.replaces,
-        "The transfer or network changed. Review it again."
+        "The transaction or network changed. Review it again."
     );
     check_code(app, tx.sender).await?;
-    let to = tx.frames[2].target_address().context("Missing recipient")?;
     let count =
         quantity(&rpc(app, "eth_getTransactionCount", json!([tx.sender, "latest"])).await?)?;
     ensure!(
         count == U256::from(tx.nonce),
         "Nonce changed. Refresh your wallet."
     );
-    let value = tx.frames[2].value;
-    let max_fee = tx.fees.max_fee;
-    check_transfer(app, tx.sender, to, value, max_fee).await?;
-    let mut tx = app.draft.take().unwrap().tx;
+    check_actions(app, tx, &draft.calls).await?;
+    let Draft { mut tx, calls, .. } = app.draft.take().unwrap();
     let path = app.path.clone();
     let w = app.wallet.as_mut().unwrap();
     ensure!(
@@ -663,7 +660,7 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
         .context("Signing counter exhausted")?;
     w.save(&path)?;
     w.sign_transaction(&mut tx)?;
-    ensure!(tx.tx_hash() == hash, "Signed transfer changed");
+    ensure!(tx.tx_hash() == hash, "Signed transaction changed");
     let mut raw = Vec::new();
     tx.eip2718_encode(&mut raw);
     let mut replaced = Vec::new();
@@ -675,20 +672,18 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
         hash,
         replaced,
         raw: hex::encode_prefixed(raw),
-        to,
-        amount: format_ether(value),
-        max_fee: format_ether(max_fee),
+        calls,
         chain_id: account.chain_id,
         genesis: account.genesis,
         nonce: tx.nonce,
-        gas: tx.gas_limit(),
     };
-    let old = w.data.prepared.replace(prepared.clone());
+    let review = prepared.review()?;
+    let old = w.data.prepared.replace(prepared);
     if let Err(error) = w.save(&path) {
         w.data.prepared = old;
         return Err(error);
     }
-    Ok(serde_json::to_value(prepared)?)
+    Ok(review)
 }
 async fn send(app: &mut App, hash: &str) -> Result<Value> {
     let hash: B256 = hash.parse()?;
@@ -701,12 +696,12 @@ async fn send(app: &mut App, hash: &str) -> Result<Value> {
         .data
         .prepared
         .as_ref()
-        .context("Review a transfer first")?;
+        .context("Review a transaction first")?;
     ensure!(
         prepared.hash == hash
             && prepared.chain_id == account.chain_id
             && prepared.genesis == account.genesis,
-        "The reviewed transfer belongs to a different network"
+        "The reviewed transaction belongs to a different network"
     );
     let result = pending_receipt(app, prepared).await?;
     if result["pending"] == false {
@@ -727,7 +722,11 @@ async fn pending_receipt(app: &App, prepared: &Prepared) -> Result<Value> {
     for hash in std::iter::once(&prepared.hash).chain(prepared.replaced.iter().rev()) {
         let receipt = rpc(app, "eth_getTransactionReceipt", json!([hash])).await?;
         if !receipt.is_null() {
-            return Ok(json!({"hash":hash,"pending":false,"receipt":receipt}));
+            let tx = prepared.transaction()?;
+            return Ok(
+                json!({"hash":hash,"pending":false,"receipt":receipt, "sender":tx.sender,
+                "frames":frames::describe_all(&tx, &prepared.calls)}),
+            );
         }
     }
     Ok(json!({"hash":prepared.hash,"pending":true}))
@@ -737,10 +736,10 @@ async fn receipt(app: &App, hash: &str) -> Result<Value> {
         .wallet
         .as_ref()
         .and_then(|w| w.data.prepared.as_ref())
-        .context("No signed transfer")?;
+        .context("No signed transaction")?;
     ensure!(
         p.hash == hash.parse::<B256>()? && identity(app).await? == (p.chain_id, p.genesis),
-        "Reconnect to the network of the signed transfer"
+        "Reconnect to the network of the signed transaction"
     );
     pending_receipt(app, p).await
 }

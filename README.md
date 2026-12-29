@@ -1,10 +1,12 @@
 # Framer
 
-Framer is a local wallet for Hegota devnet 1. It sends ETH using EIP-8141 frame transactions with either an imported Ethereum key or a new leanSPHINCS smart account.
+Framer is a local wallet for Hegota devnet 1. It batches ETH transfers and contract calls in EIP-8141 transactions using an imported Ethereum key or a leanSPHINCS smart account.
 
 ## Run
 
 Run `./run.sh` and open http://127.0.0.1:8141. The launcher runs `cargo run --locked` from the project directory. The Rust executable embeds the UI. Stop it with Ctrl+C.
+
+Open http://127.0.0.1:8141/#builder to draft frames without a key or RPC. The draft stays in the tab during wallet setup. Reloading clears unsigned edits. The header switches between light, system and dark mode. Only the theme preference is saved in browser storage.
 
 Use `cargo +1.100 test --locked` to run the integration tests against the pinned Bogota EVM. They use an in-memory chain and a mock RPC.
 
@@ -15,13 +17,24 @@ Use `cargo +1.100 test --locked` to run the integration tests against the pinned
 
 Under **RPC connection**, enter a Hegota devnet 1 endpoint. The default is `http://127.0.0.1:8545`. Use devnet funds only. Framer identifies networks by chain ID and genesis hash.
 
-## Send ETH
+## Build a transaction
 
-Enter an address without contract code and a positive ETH amount. **Review transfer** shows the recipient, amount, nonce and maximum fee. You can edit these inputs without signing.
+Framer generates the first two frames for your signer. Expand a row to inspect its target, flags and gas limits. Use **Add frame** to append actions, up to 64 frames including the two generated frames.
 
-**Sign transfer** checks the account and network again, reserves a signing count and saves the signed bytes locally. **Send transfer** submits those bytes using `eth_sendRawTransaction`. Retrying the same bytes uses no additional signature. Check the receipt for all three frame results.
+| Frame | Action |
+| --- | --- |
+| PROOF | The wallet signs the transaction digest with secp256k1 or leanSPHINCS. |
+| VERIFY | The sender approves execution and payment. |
+| SENDER | **Send ETH** transfers a positive amount to an address without code. **Contract call** calls a deployed contract as your wallet, optionally with ETH. |
+| DEFAULT | **Entry point call** calls a deployed contract as the protocol entry point with zero ETH. |
 
-One signed transfer can be outstanding at a time. **Update fee** previews a replacement for the same recipient, amount and nonce. It increases both fee caps by at least 12.5 percent. Signing the replacement uses another signature. Framer checks the original and replacement hashes because either can mine first.
+Enter contract calldata as hex starting with `0x`. Empty input sends `0x`. Framer checks for deployed code but does not simulate calls or decode token approvals. Check the target, value, calldata and gas limits before signing.
+
+**Atomic batch** links all actions by default. A failed action rolls back earlier actions in its group and skips the rest of that group. Gas fees still apply. Clear the checkbox to run actions independently, or change **Run atomically with next frame** on individual rows to define groups. Reordering keeps group boundaries in place.
+
+**Review transaction** shows the ordered frames, total value, nonce, gas limit and maximum fee. **Sign transaction** checks the account, network, targets and balance again, reserves a signing count and saves the signed bytes locally. **Send transaction** submits them with `eth_sendRawTransaction`. Retrying the same bytes uses no additional signature. Check the receipt for each frame’s result.
+
+One signed transaction can be outstanding at a time. **Update fee** keeps the same actions and nonce. It increases both fee caps by at least 12.5 percent. Signing the replacement uses another signature. Framer checks the original and replacement hashes because either can mine first.
 
 ## Keys and recovery
 
@@ -33,13 +46,13 @@ Download a fresh encrypted backup after signing. Store the password separately. 
 
 ## Devnet 1 encoding
 
-Each transfer has a native proof, self-targeted verification with flags 3 and a sender frame. The two leading bytes of a claim are the key and message lengths. An all-zero message selects the transaction signing digest.
+Each transaction starts with a native proof and self-targeted verification with flags 3. The two leading bytes of a claim are the key and message lengths. An all-zero message selects the transaction signing digest.
 
 | Proof target | Key | Digest | Witness | Total bytes | Execution gas |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | secp256k1 (`0x81a1`) | 32 | 32 | 65 | 131 | 3,100 |
 | leanSPHINCS (`0x81a3`) | 40 | 40 | 6,772 | 6,854 | 23,600 |
 
-Alloy commits to the witness length before signing. The smart account copies the claim prefix and public key into memory, checks the 82-byte claim with `HASCLAIM`, and calls `APPROVE` for execution and payment. The verify frame reserves 10,000 execution gas. The sender frame reserves 30,000 execution and 500,000 state gas. The initial fee budget uses twice the base fee plus the priority fee, multiplied by the derived gas limit.
+Alloy commits to the witness length before signing. The smart account copies the claim prefix and public key into memory, checks the 82-byte claim with `HASCLAIM`, and calls `APPROVE` for execution and payment. The verify frame reserves 10,000 execution gas. Transfers default to 30,000 execution gas and calls to 150,000. Each action defaults to 500,000 state gas. The initial fee budget uses twice the base fee plus the priority fee, multiplied by the derived gas limit.
 
 The exact revisions of Alloy, EIP types, leanVM and evm2 are in [Cargo.toml](Cargo.toml). Recheck both signing paths and the deployed runtime when changing a protocol dependency.

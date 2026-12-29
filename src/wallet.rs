@@ -42,13 +42,12 @@ pub struct Prepared {
     #[serde(default)]
     pub replaced: Vec<B256>,
     pub raw: String,
-    pub to: Address,
-    pub amount: String,
-    pub max_fee: String,
+    // Empty calldata can mean either an ETH transfer or a contract's receive function.
+    #[serde(default)]
+    pub calls: Vec<usize>,
     pub chain_id: u64,
     pub genesis: B256,
     pub nonce: u64,
-    pub gas: u64,
 }
 #[derive(Serialize, Deserialize)]
 pub struct WalletData {
@@ -130,26 +129,32 @@ impl OpenWallet {
         PrivateKeySigner::from_bytes(&self.data.seed).context("Invalid Ethereum private key")
     }
     pub fn proof_frame(&self) -> Result<Frame> {
-        let (target, execution, key, signature_len) = if self.data.ethereum {
-            (
-                SECP256K1_VERIFIER,
-                3_100,
-                self.ethereum_signer()?.address().into_word().to_vec(),
-                SECP256K1_SIGNATURE_LENGTH,
-            )
+        if self.data.ethereum {
+            let key = self.ethereum_signer()?.address().into_word();
+            Ok(Self::claim(true, key.as_slice()))
+        } else {
+            Ok(Self::claim(false, &self.public_key()))
+        }
+    }
+    pub fn proof_template(ethereum: bool) -> Frame {
+        Self::claim(ethereum, &[])
+    }
+    fn claim(ethereum: bool, key: &[u8]) -> Frame {
+        let (target, execution, key_len, signature_len) = if ethereum {
+            (SECP256K1_VERIFIER, 3_100, 32, SECP256K1_SIGNATURE_LENGTH)
         } else {
             (
                 LEANSPHINCS_VERIFIER,
                 23_600,
-                self.public_key().to_vec(),
+                LEANSPHINCS_PUBLIC_KEY_LENGTH,
                 LEANSPHINCS_SIGNATURE_LENGTH,
             )
         };
         // The zero message selects the signing hash. Its length and the witness length are signed.
-        let mut data = vec![key.len() as u8; 2];
-        data.extend_from_slice(&key);
-        data.resize(2 + key.len() * 2 + signature_len, 0);
-        Ok(Frame {
+        let mut data = vec![key_len as u8; 2];
+        data.extend_from_slice(key);
+        data.resize(2 + key_len * 2 + signature_len, 0);
+        Frame {
             mode: FrameMode::Proof,
             target: target.into(),
             data: data.into(),
@@ -158,7 +163,7 @@ impl OpenWallet {
                 state: 0,
             },
             ..Default::default()
-        })
+        }
     }
     pub fn sign_transaction(&self, tx: &mut TxEip8141) -> Result<()> {
         let digest = tx.signing_hash_40();

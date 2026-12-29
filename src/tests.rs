@@ -1,7 +1,7 @@
 use super::*;
 use alloy_consensus::transaction::Recovered;
 use alloy_eips::{Decodable2718, eip8141::FrameStatus};
-use alloy_primitives::keccak256;
+use alloy_primitives::{keccak256, utils::parse_ether};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId,
     bytecode::Bytecode,
@@ -10,9 +10,16 @@ use evm2::{
     evm::{AccountInfo, InMemoryDB},
 };
 
+const CONTRACT: Address = Address::with_last_byte(0x92);
+
 fn vm(sender: Address, owner: Option<wallet::PublicKey>) -> Evm<'static, BaseEvmTypes> {
     let code = owner.map(wallet::runtime).unwrap_or_default();
     let mut db = InMemoryDB::default();
+    // Revert on empty input, otherwise stop.
+    db.insert_account_info(
+        &CONTRACT,
+        AccountInfo::default().with_code(Bytecode::new_legacy(hex!("366007575f5ffd5b00").into())),
+    );
     db.insert_account_info(
         &sender,
         AccountInfo::default()
@@ -88,6 +95,8 @@ async fn exercise_transfer(ethereum: bool) {
                     "eth_getCode" => {
                         if request["params"][0] == json!(sender) {
                             json!(code)
+                        } else if request["params"][0] == json!(CONTRACT) {
+                            json!("0x366007575f5ffd5b00")
                         } else {
                             json!("0x")
                         }
@@ -124,8 +133,73 @@ async fn exercise_transfer(ethereum: bool) {
         address: sender,
         deployment: None,
     });
-    let old = preview(&mut app, recipient, "0.2", false).await.unwrap();
-    let draft = preview(&mut app, recipient, "0.1", false).await.unwrap();
+    let transfer = |amount: &str| ActionFrame {
+        to: recipient,
+        amount: amount.into(),
+        data: None,
+        entry_point: false,
+        atomic: false,
+        execution: 30_000,
+        state: 500_000,
+    };
+    let batch = |amount: &str, data: &str| {
+        vec![
+            ActionFrame {
+                atomic: true,
+                ..transfer(amount)
+            },
+            ActionFrame {
+                to: CONTRACT,
+                data: Some(data.into()),
+                atomic: true,
+                ..transfer("0.2")
+            },
+            ActionFrame {
+                to: CONTRACT,
+                data: Some("0xab".into()),
+                entry_point: true,
+                ..transfer("0")
+            },
+            transfer("0.3"),
+        ]
+    };
+    for invalid in [
+        vec![],
+        (0..63).map(|_| transfer("0.01")).collect(),
+        vec![ActionFrame {
+            atomic: true,
+            ..transfer("1")
+        }],
+        vec![ActionFrame {
+            to: CONTRACT,
+            ..transfer("1")
+        }],
+        vec![ActionFrame {
+            data: Some("0x".into()),
+            ..transfer("1")
+        }],
+        vec![ActionFrame {
+            to: CONTRACT,
+            entry_point: true,
+            data: Some("0x".into()),
+            ..transfer("1")
+        }],
+        vec![transfer("0.0000000000000000001")],
+        batch("9.5", "0x12"),
+        batch("0.1", "0x1"),
+    ] {
+        assert!(preview(&mut app, Some(invalid)).await.is_err());
+    }
+    let old = preview(&mut app, Some(vec![transfer("0.2")]))
+        .await
+        .unwrap();
+    assert_eq!(old["frames"].as_array().unwrap().len(), 3);
+    let draft = preview(&mut app, Some(batch("0.1", "0x1234")))
+        .await
+        .unwrap();
+    assert_eq!(draft["amount"], format_ether(parse_ether("0.6").unwrap()));
+    assert_eq!(draft["frames"][3]["data"], "0x1234");
+    assert_eq!(draft["frames"][4]["mode"], "Default");
     assert!(
         sign(
             &mut app,
@@ -145,6 +219,8 @@ async fn exercise_transfer(ethereum: bool) {
     assert_eq!(prepared["hash"], draft["hash"]);
     assert_eq!(prepared["gas"], draft["gas"]);
     assert_eq!(prepared["maxFee"], draft["maxFee"]);
+    assert_eq!(prepared["frames"], draft["frames"]);
+    assert_eq!(view(&app).unwrap()["prepared"], prepared);
     let submitted = send(&mut app, prepared["hash"].as_str().unwrap())
         .await
         .unwrap();
@@ -153,7 +229,8 @@ async fn exercise_transfer(ethereum: bool) {
         .await
         .unwrap();
     assert_eq!(retry["hash"], prepared["hash"]);
-    let raw = hex::decode(prepared["raw"].as_str().unwrap()).unwrap();
+    let saved = app.wallet.as_ref().unwrap().data.prepared.as_ref().unwrap();
+    let raw = hex::decode(&saved.raw).unwrap();
     let tx = TxEip8141::decode_2718_exact(&raw).unwrap();
     assert!(tx.nonce_keys.as_deref().unwrap_or_default().is_empty());
     assert_eq!(tx.frames[0].data.len(), if ethereum { 131 } else { 6854 });
@@ -169,7 +246,7 @@ async fn exercise_transfer(ethereum: bool) {
             .as_ref()
             .unwrap()
             .raw,
-        prepared["raw"]
+        saved.raw
     );
     // Public prefix and full execution both run the devnet's independent leanVM verifier.
     let recovered = Recovered::new_unchecked(TxEnvelope::Eip8141(tx.clone()), sender);
@@ -188,7 +265,11 @@ async fn exercise_transfer(ethereum: bool) {
     );
     assert_eq!(
         evm.state_mut().account(&recipient).unwrap().balance(),
-        parse_ether("0.1").unwrap()
+        parse_ether("0.4").unwrap()
+    );
+    assert_eq!(
+        evm.state_mut().account(&CONTRACT).unwrap().balance(),
+        parse_ether("0.2").unwrap()
     );
     assert_eq!(evm.state_mut().account(&sender).unwrap().nonce(), 1);
     let mut changed = tx.clone();
@@ -213,10 +294,12 @@ async fn exercise_transfer(ethereum: bool) {
         ));
     }
     assert!(
-        preview(&mut app, recipient, "0.2", false).await.is_err(),
+        preview(&mut app, Some(vec![transfer("0.2")]))
+            .await
+            .is_err(),
         "Never sign a second transaction for an outstanding nonce"
     );
-    let bump = preview(&mut app, recipient, "0.1", true).await.unwrap();
+    let bump = preview(&mut app, None).await.unwrap();
     assert_eq!(app.wallet.as_ref().unwrap().data.used, 1);
     let replacement = sign(
         &mut app,
@@ -224,12 +307,20 @@ async fn exercise_transfer(ethereum: bool) {
     )
     .await
     .unwrap();
-    let replacement =
-        TxEip8141::decode_2718_exact(&hex::decode(replacement["raw"].as_str().unwrap()).unwrap())
-            .unwrap();
+    assert_eq!(replacement["frames"], draft["frames"]);
+    let replacement = app
+        .wallet
+        .as_ref()
+        .unwrap()
+        .data
+        .prepared
+        .as_ref()
+        .unwrap()
+        .transaction()
+        .unwrap();
     let original = TxEip8141::decode_2718_exact(&raw).unwrap();
     assert_eq!(replacement.nonce, original.nonce);
-    assert_eq!(replacement.frames[2], original.frames[2]);
+    assert_eq!(replacement.frames[1..], original.frames[1..]);
     assert!(replacement.fees.max_fee > original.fees.max_fee);
     assert!(replacement.fees.max_priority_fee_per_gas > original.fees.max_priority_fee_per_gas);
     assert_eq!(app.wallet.as_ref().unwrap().data.used, 2);
@@ -243,7 +334,30 @@ async fn exercise_transfer(ethereum: bool) {
     mined.set(prepared["hash"].clone()).unwrap();
     let refreshed = refresh(&mut app).await.unwrap();
     assert_eq!(refreshed["settled"]["hash"], prepared["hash"]);
+    assert_eq!(refreshed["settled"]["frames"], draft["frames"]);
     assert!(app.wallet.as_ref().unwrap().data.prepared.is_none());
+    if ethereum {
+        let w = app.wallet.as_ref().unwrap();
+        let mut failing = original;
+        failing.frames = frames::build(w, batch("0.1", "0x")).unwrap().0;
+        w.sign_transaction(&mut failing).unwrap();
+        let mut evm = vm(sender, owner);
+        let result = evm
+            .transact(&Recovered::new_unchecked(
+                TxEnvelope::Eip8141(failing),
+                sender,
+            ))
+            .unwrap()
+            .commit();
+        let receipts = result.frame.unwrap().receipts;
+        assert_eq!(receipts[3].status, FrameStatus::Failure);
+        assert_eq!(receipts[4].status, FrameStatus::SkippedAtomicBatch);
+        // Only the independent transfer after the failed group persists.
+        assert_eq!(
+            evm.state_mut().account(&recipient).unwrap().balance(),
+            parse_ether("0.3").unwrap()
+        );
+    }
     server.abort();
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir(path.parent().unwrap()).unwrap();
