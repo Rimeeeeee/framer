@@ -15,6 +15,12 @@ const CONTRACT: Address = Address::with_last_byte(0x92);
 fn vm(sender: Address, owner: Option<wallet::PublicKey>) -> Evm<'static, BaseEvmTypes> {
     let code = owner.map(wallet::runtime).unwrap_or_default();
     let mut db = InMemoryDB::default();
+    db.insert_account_info(
+        &alloy_eips::eip8141::EXPIRY_VERIFIER,
+        AccountInfo::default().with_code(Bytecode::new_legacy(
+            alloy_eips::eip8141::EXPIRY_VERIFIER_RUNTIME.to_vec().into(),
+        )),
+    );
     // Revert on empty input, otherwise stop.
     db.insert_account_info(
         &CONTRACT,
@@ -82,7 +88,14 @@ async fn exercise_transfer(ethereum: bool) {
             async move {
                 let result = match request["method"].as_str().unwrap() {
                     "eth_chainId" => json!("0x1"),
-                    "eth_getBlockByNumber" => json!({"hash":genesis,"baseFeePerGas":"0x1"}),
+                    "eth_getBlockByNumber" => json!({"hash":genesis,"baseFeePerGas":"0x1","timestamp":"0x100","number":"0x1"}),
+                    "debug_traceCall" => {
+                        assert_eq!(request["params"][2]["tracer"], "muxTracer");
+                        assert_eq!(serde_json::from_value::<alloy_eips::eip8141::FrameMode>(request["params"][0]["frames"][0]["mode"].clone()).unwrap(),alloy_eips::eip8141::FrameMode::Proof);
+                        let proof = hex::decode(request["params"][0]["frames"][0]["data"].as_str().unwrap()).unwrap();
+                        assert_eq!(proof.len(), if ethereum { 66 } else { 82 });
+                        json!({"callTracer":{"type":"CALL","input":"0x","gasUsed":"0x100"},"prestateTracer":{"pre":{},"post":{}}})
+                    }
                     "eth_getTransactionCount" => {
                         if mined.get().is_some() {
                             json!("0x1")
@@ -97,7 +110,9 @@ async fn exercise_transfer(ethereum: bool) {
                     }
                     "debug_traceTransaction" => request["params"].clone(),
                     "eth_getCode" => {
-                        if request["params"][0] == json!(sender) {
+                        if request["params"][0] == json!(alloy_eips::eip8141::EXPIRY_VERIFIER) {
+                            json!(hex::encode_prefixed(alloy_eips::eip8141::EXPIRY_VERIFIER_RUNTIME))
+                        } else if request["params"][0] == json!(sender) {
                             json!(code)
                         } else if request["params"][0] == json!(CONTRACT) {
                             json!("0x366007575f5ffd5b00")
@@ -198,6 +213,29 @@ async fn exercise_transfer(ethereum: bool) {
         .await
         .unwrap();
     assert_eq!(old["frames"].as_array().unwrap().len(), 3);
+    let expiring = prepare(&mut app, Some(vec![transfer("0.2")]), Some(1024))
+        .await
+        .unwrap();
+    assert_eq!(expiring["expiry"], 1024);
+    assert_eq!(expiring["frames"][1]["mode"], "Verify");
+    assert_eq!(expiring["frames"][3]["mode"], "Sender");
+    let mut tx = app.draft.as_ref().unwrap().tx.clone();
+    app.wallet
+        .as_ref()
+        .unwrap()
+        .sign_transaction(&mut tx)
+        .unwrap();
+    vm(sender, owner)
+        .validate_frame_prefix(
+            &Recovered::new_unchecked(TxEnvelope::Eip8141(tx), sender),
+            3,
+        )
+        .unwrap();
+    assert!(
+        prepare(&mut app, Some(vec![transfer("0.2")]), Some(1))
+            .await
+            .is_err()
+    );
     let draft = preview(&mut app, Some(batch("0.1", "0x1234")))
         .await
         .unwrap();
@@ -207,6 +245,7 @@ async fn exercise_transfer(ethereum: bool) {
         nonce: 7,
         price: 3_000_000_000,
         sender,
+        expiry: None,
     }))
     .await
     .map_err(|err| err.0)
@@ -227,6 +266,12 @@ async fn exercise_transfer(ethereum: bool) {
     );
     assert_eq!(app.wallet.as_ref().unwrap().data.used, 0);
     assert!(app.wallet.as_ref().unwrap().data.prepared.is_none());
+    let sim = workbench::simulate(&app, serde_json::from_value(draft["hash"].clone()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sim["proofsValidated"], false);
+    assert_eq!(sim["blockHash"], json!(genesis));
+    assert_eq!(app.wallet.as_ref().unwrap().data.used, 0);
     let prepared = sign(
         &mut app,
         serde_json::from_value(draft["hash"].clone()).unwrap(),
@@ -237,6 +282,7 @@ async fn exercise_transfer(ethereum: bool) {
     assert_eq!(prepared["gas"], draft["gas"]);
     assert_eq!(prepared["maxFee"], draft["maxFee"]);
     assert_eq!(prepared["frames"], draft["frames"]);
+    assert_eq!(app.wallet.as_ref().unwrap().data.history.len(), 1);
     assert_eq!(view(&app).unwrap()["prepared"], prepared);
     let submitted = send(&mut app, prepared["hash"].as_str().unwrap())
         .await
@@ -380,6 +426,25 @@ async fn exercise_transfer(ethereum: bool) {
     if ethereum {
         let rpc = app.rpc.clone();
         let state = Arc::new(Mutex::new(app));
+        let request = serde_json::from_value(
+            json!({"action":"inspect","rpc":rpc,"raw":hex::encode_prefixed(&raw)}),
+        )
+        .unwrap();
+        let Json(inspected) = workbench::envelope(State(state.clone()), Json(request))
+            .await
+            .map_err(|e| e.0)
+            .unwrap();
+        assert_eq!(inspected["hash"], prepared["hash"]);
+        assert_eq!(inspected["raw"], hex::encode_prefixed(&raw));
+        let request = serde_json::from_value(
+            json!({"action":"send","rpc":rpc,"raw":hex::encode_prefixed(&raw),"hash":B256::ZERO}),
+        )
+        .unwrap();
+        assert!(
+            workbench::envelope(State(state.clone()), Json(request))
+                .await
+                .is_err()
+        );
         let unavailable = trace(
             State(state.clone()),
             Json(TraceRequest {

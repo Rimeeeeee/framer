@@ -57,6 +57,8 @@ pub struct WalletData {
     pub used: u32,
     pub accounts: Vec<Account>,
     pub prepared: Option<Prepared>,
+    #[serde(default)]
+    pub history: Vec<serde_json::Value>,
 }
 impl Drop for WalletData {
     fn drop(&mut self) {
@@ -110,6 +112,7 @@ impl OpenWallet {
                 used: 0,
                 accounts: vec![],
                 prepared: None,
+                history: Vec::new(),
             },
             key: derive(password, &salt)?,
             salt,
@@ -123,6 +126,20 @@ impl OpenWallet {
             Ok(Some(self.ethereum_signer()?.address()))
         } else {
             Ok(None)
+        }
+    }
+    pub fn record(&mut self, mut summary: serde_json::Value) {
+        summary["savedAt"] = serde_json::json!(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        );
+        self.data.history.push(summary);
+        while self.data.history.len() > 30
+            || serde_json::to_vec(&self.data.history).is_ok_and(|v| v.len() > 400_000)
+        {
+            self.data.history.remove(0);
         }
     }
     fn ethereum_signer(&self) -> Result<PrivateKeySigner> {
@@ -255,7 +272,7 @@ fn derive(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 }
 impl Vault {
     pub fn open(path: &Path, password: &str) -> Result<OpenWallet> {
-        ensure!(fs::metadata(path)?.len() < 1_000_000, "Invalid vault size");
+        ensure!(fs::metadata(path)?.len() < 4_000_000, "Invalid vault size");
         let vault: Self = serde_json::from_slice(&fs::read(path)?)?;
         let aad: &[u8] = match vault.version {
             1 => b"framer-vault-v1",

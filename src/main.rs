@@ -1,5 +1,7 @@
+mod abi;
 mod frames;
 mod wallet;
+mod workbench;
 
 use alloy_consensus::TxEip8141;
 use alloy_eips::eip8141::TransactionFees;
@@ -94,6 +96,13 @@ async fn main() -> Result<()> {
             asset("text/javascript", include_str!("../ui/wallet.js")),
         )
         .route("/api/status", get(status))
+        .route("/api/abi", post(abi::handle))
+        .route("/test/abi", post(abi::handle))
+        .route("/api/envelope", post(workbench::envelope))
+        .route(
+            "/workbench.js",
+            asset("text/javascript", include_str!("../ui/workbench.js")),
+        )
         .route("/api/trace", post(trace))
         .route("/api/action", post(action))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -129,6 +138,8 @@ struct TestPreview {
     nonce: u64,
     price: u64,
     sender: Address,
+    #[serde(default)]
+    expiry: Option<u64>,
 }
 
 // Stateless UI fixture. This handler has no access to the wallet, draft or RPC client.
@@ -142,6 +153,11 @@ async fn test_preview(Json(req): Json<TestPreview>) -> ApiResult {
         frames,
         ..Default::default()
     };
+    let mut calls = calls;
+    if let Some(deadline) = req.expiry {
+        workbench::expiry(&mut tx, deadline)?;
+        calls.iter_mut().for_each(|i| *i += 1);
+    }
     tx.fees.max_fee = U256::from(tx.gas_limit()) * U256::from(req.price);
     tx.validate().map_err(anyhow::Error::from)?;
     Ok(Json(frames::summary(&tx, &calls)?))
@@ -169,7 +185,7 @@ async fn guard(
     if testing {
         h.append(
             "content-security-policy",
-            format!("connect-src {ORIGIN}/test/frames; form-action 'none'")
+            format!("connect-src {ORIGIN}/test/frames {ORIGIN}/test/abi; form-action 'none'")
                 .parse()
                 .unwrap(),
         );
@@ -193,6 +209,7 @@ fn view(app: &App) -> Result<Value> {
         "publicKey": app.wallet.as_ref().filter(|w| !w.data.ethereum).map(|w| hex::encode_prefixed(w.public_key())),
         "used": app.wallet.as_ref().map(|w| w.data.used), "budget": wallet::SIGNING_BUDGET,
         "accounts": app.wallet.as_ref().map(|w| &w.data.accounts),
+        "history": app.wallet.as_ref().map(|w| &w.data.history),
         "prepared": prepared.map(Prepared::review).transpose()?}),
     )
 }
@@ -206,6 +223,7 @@ struct Action {
     address: Option<String>,
     frames: Option<Vec<ActionFrame>>,
     hash: Option<String>,
+    expiry: Option<u64>,
 }
 impl Action {
     fn text<'a>(&'a self, value: &'a Option<String>, name: &str) -> Result<&'a str> {
@@ -277,7 +295,25 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
             )
             .await?
         }
-        "preview" => preview(&mut app, Some(req.frames.context("Add a frame")?)).await?,
+        "preview" => {
+            prepare(
+                &mut app,
+                Some(req.frames.context("Add a frame")?),
+                req.expiry,
+            )
+            .await?
+        }
+        "simulate" => {
+            workbench::simulate(&app, req.text(&req.hash, "the draft hash")?.parse()?).await?
+        }
+        "envelope" => {
+            let tx = &app
+                .draft
+                .as_ref()
+                .context("Review the transaction first")?
+                .tx;
+            json!({"transaction":tx})
+        }
         "bump" => {
             let previous = app
                 .wallet
@@ -577,8 +613,19 @@ async fn refresh(app: &mut App) -> Result<Value> {
         app.draft = None;
         let wallet = app.wallet.as_mut().unwrap();
         let old = wallet.data.prepared.take();
+        let history = wallet.data.history.clone();
+        if let Some(result) = &settled
+            && let Some(entry) = wallet
+                .data
+                .history
+                .iter_mut()
+                .find(|entry| entry["hash"] == result["hash"])
+        {
+            entry["receipt"] = result["receipt"].clone();
+        }
         if let Err(error) = wallet.save(&app.path) {
             wallet.data.prepared = old;
+            wallet.data.history = history;
             return Err(error);
         }
     }
@@ -590,6 +637,9 @@ async fn refresh(app: &mut App) -> Result<Value> {
 async fn check_actions(app: &App, tx: &TxEip8141, calls: &[usize]) -> Result<()> {
     let mut targets = std::collections::HashMap::new();
     for (i, frame) in tx.frames.iter().enumerate().skip(2) {
+        if frame.mode.is_verify() {
+            continue;
+        }
         let target = frame.resolved_target(tx.sender);
         let call = calls.contains(&i);
         if let Some(previous) = targets.insert(target, call) {
@@ -625,13 +675,20 @@ async fn check_actions(app: &App, tx: &TxEip8141, calls: &[usize]) -> Result<()>
 }
 
 async fn preview(app: &mut App, actions: Option<Vec<ActionFrame>>) -> Result<Value> {
+    prepare(app, actions, None).await
+}
+async fn prepare(
+    app: &mut App,
+    actions: Option<Vec<ActionFrame>>,
+    expiry: Option<u64>,
+) -> Result<Value> {
     app.draft = None;
     let account = current(app).await?;
     ensure!(!account.address.is_zero(), "Wait for wallet deployment");
     check_code(app, account.address).await?;
     let wallet = app.wallet.as_ref().unwrap();
     let previous = wallet.data.prepared.as_ref();
-    let (frames, calls, old) = if let Some(previous) = previous {
+    let (frames, mut calls, old) = if let Some(previous) = previous {
         ensure!(
             previous.chain_id == account.chain_id && previous.genesis == account.genesis,
             "Return to the network of the signed transaction and refresh its receipt first"
@@ -691,6 +748,12 @@ async fn preview(app: &mut App, actions: Option<Vec<ActionFrame>>) -> Result<Val
         frames,
         ..Default::default()
     };
+    if old.is_none()
+        && let Some(deadline) = expiry
+    {
+        workbench::expiry(&mut tx, deadline)?;
+        calls.iter_mut().for_each(|i| *i += 1);
+    }
     let mut max_fee = base_fee
         .checked_mul(U256::from(2))
         .and_then(|fee| fee.checked_add(tip))
@@ -705,6 +768,7 @@ async fn preview(app: &mut App, actions: Option<Vec<ActionFrame>>) -> Result<Val
         max_fee,
     };
     tx.validate()?;
+    workbench::check_expiry(app, &tx).await?;
     ensure!(
         tx.eip2718_encoded_length() <= 128 * 1024,
         "The encoded transaction exceeds the default 128 KiB pool limit"
@@ -739,6 +803,7 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
         "The transaction or network changed. Review it again."
     );
     check_code(app, tx.sender).await?;
+    workbench::check_expiry(app, tx).await?;
     let count =
         quantity(&rpc(app, "eth_getTransactionCount", json!([tx.sender, "latest"])).await?)?;
     ensure!(
@@ -780,8 +845,11 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
     };
     let review = prepared.review()?;
     let old = w.data.prepared.replace(prepared);
+    let history = w.data.history.clone();
+    w.record(review.clone());
     if let Err(error) = w.save(&path) {
         w.data.prepared = old;
+        w.data.history = history;
         return Err(error);
     }
     Ok(review)

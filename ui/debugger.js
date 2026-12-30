@@ -3,6 +3,7 @@
 // Keep trace data in this dialog. RPC responses and imported JSON are untrusted text.
 const openDebugger = (() => {
   let source, traces, kind, rows, matches, selection, request, receipt;
+  const collapsed = new Set();
   const dialog = $("debug");
   const kinds = ["calls", "steps", "state"];
   const title = { calls: "calls", steps: "opcodes", state: "accounts" };
@@ -74,7 +75,15 @@ const openDebugger = (() => {
     function words(key, values, stack = false) {
       if (!Array.isArray(values)) return;
       const list = stack ? values.slice().reverse() : values;
-      field(key, list.map((word, i) => (stack ? "[" + i + "]" : hex(32 * i)) + "  " + word).join("\n") || "Empty");
+      if(stack) field(key, list.map((word,i)=>"["+i+"] "+word).join("\n") || "Empty");
+      else {
+        const viewer=node("details"), summary=node("summary",key);
+        const seek=node("input");seek.type="number";seek.min="0";seek.step="32";seek.placeholder="Byte offset";
+        seek.setAttribute("aria-label","Memory byte offset");
+        const content=node("pre");
+        const render=()=>{const start=Math.max(0,Math.floor(Number(seek.value)/32));content.textContent=list.slice(start,start+32).map((word,i)=>hex(32*(i+start))+"  "+word).join("\n")||"Empty";};
+        seek.oninput=render;render();viewer.open=true;viewer.append(summary,seek,content);pane.append(viewer);
+      }
     }
     if (item.error) pane.append(node("p", item.call?.revertReason || item.call?.error ||
       item.step?.error || item.name, "traceError"));
@@ -89,6 +98,11 @@ const openDebugger = (() => {
         chain.prepend(button);
       }
       pane.append(chain);
+      if(c.calls?.length) {
+        const fold=node("button",collapsed.has(item.index)?"Expand child calls":"Collapse child calls","outline");
+        fold.onclick=()=>{if(collapsed.has(item.index))collapsed.delete(item.index);else collapsed.add(item.index);$("traceFilter").value="";filter(item.index);};
+        pane.append(fold);
+      }
       field("Call type", c.type);
       field("Frame result", item.outcome);
       field("From", c.from);
@@ -100,7 +114,13 @@ const openDebugger = (() => {
       if (c.input?.length >= 10) field("Selector", c.input.slice(0, 10));
       field("Input", c.input);
       field("Output", c.output);
-      c.logs?.forEach((log, i) => field("Log " + i, JSON.stringify(log, null, 2)));
+      for(const [label,kind,data] of [["Decode input","input",c.input],["Decode output","output",c.output],["Decode revert","error",c.output]]) {
+        if(!data)continue;const button=node("button",label,"quiet");button.onclick=()=>openAbi(kind,data);pane.append(button);
+      }
+      c.logs?.forEach((log, i) => {
+        field("Log " + i, JSON.stringify(log, null, 2));
+        const button=node("button","Decode event","quiet");button.onclick=()=>openAbi("event",log.data,log.topics);pane.append(button);
+      });
     } else if (kind === "steps") {
       const s = item.step;
       pane.append(node("h3", s.op + " · PC " + s.pc + " · Depth " + s.depth));
@@ -108,7 +128,12 @@ const openDebugger = (() => {
       if (s.stateGasCost != null) field("State gas cost", qty(s.stateGasCost));
       words("Stack · top first", s.stack, true);
       words("Memory · byte offset", s.memory);
-      if (s.storage) field("Storage", JSON.stringify(s.storage, null, 2));
+      if (s.storage) {
+        const box=node("details"), summary=node("summary","Storage slots"), search=node("input"), content=node("pre");
+        search.placeholder="Filter slot or value";search.setAttribute("aria-label","Storage slot filter");
+        const render=()=>content.textContent=Object.entries(s.storage).filter(([key,value])=>(key+" "+value).toLowerCase().includes(search.value.toLowerCase())).map(([key,value])=>key+"\n"+value).join("\n\n")||"No slots";
+        search.oninput=render;render();box.open=true;box.append(summary,search,content);pane.append(box);
+      }
       field("Return data", s.returnData);
     } else {
       pane.append(node("h3", item.name + " account"));
@@ -145,6 +170,9 @@ const openDebugger = (() => {
       button.classList.toggle("fault", !!item.error);
       const branch = item.depth ? "  ".repeat(Math.min(item.depth - 1, 6)) + "└ " : "";
       button.append(node("b", branch + item.name), node("span", clipped(item.address)), node("span", item.value));
+      if(item.call?.gas != null && item.call?.gasUsed != null) {
+        const meter=node("meter");meter.min=0;meter.max=Math.max(1,Number(BigInt(item.call.gas)));meter.value=Number(BigInt(item.call.gasUsed));meter.title="Call gas used / limit";button.append(meter);
+      }
       button.onclick = () => select(j);
       list.append(button);
     }
@@ -156,9 +184,28 @@ const openDebugger = (() => {
   }
   function filter(initial = 0) {
     const q = $("traceFilter").value.trim().toLowerCase();
-    matches = rows.filter(item => item.search.toLowerCase().includes(q));
-    select(initial);
+    matches = rows.filter(item => {
+      for(let parent=item.parent;parent;parent=parent.parent)if(collapsed.has(parent.index))return false;
+      return item.search.toLowerCase().includes(q);
+    });
+    const at=matches.indexOf(rows[initial]);
+    select(Math.max(0,at));
   }
+  function goStep(predicate) {
+    const current=matches[selection], index=rows.indexOf(current);
+    if(!current)return;
+    for(let i=index+1;i<rows.length;i++) {
+      if(predicate(rows[i],current)){$("traceFilter").value="";filter(i);return;}
+    }
+  }
+  $("stepInto").onclick=()=>goStep(()=>true);
+  $("stepOver").onclick=()=>goStep((row,current)=>row.step.depth<=current.step.depth);
+  $("stepOut").onclick=()=>goStep((row,current)=>row.step.depth<current.step.depth);
+  $("runBreakpoint").onclick=()=>{
+    const rule=$("breakpoint").value.trim().toUpperCase().replace(/^PC\s+/,"");
+    if(!rule)return;
+    goStep(row=>/^\d+$/.test(rule)?row.step.pc===Number(rule):row.step.op===rule);
+  };
   $("traceFilter").oninput = () => filter();
   $("tracePrev").onclick = () => select(selection - 1);
   $("traceNext").onclick = () => select(selection + 1);
@@ -176,6 +223,7 @@ const openDebugger = (() => {
     $("traceFilter").placeholder = "Filter " + title[kind];
     $("exportTrace").disabled = true;
     show("traceFailure", kind !== "state");
+    show("stepTools",kind==="steps");
     text("traceSource", source.label + (source.rpc && kind === "steps" ? " · Opcode output is limited and may be truncated." : ""));
     try {
       if (!traces[kind] && source.rpc) {
@@ -198,6 +246,7 @@ const openDebugger = (() => {
   }
   for (const button of $("traceTabs").children) button.onclick = () => tab(button.dataset.kind);
   function display(next, data = {}, transaction = null) {
+    collapsed.clear();
     source = next;
     traces = data;
     receipt = transaction;
@@ -241,9 +290,11 @@ const openDebugger = (() => {
   };
   $("sampleTrace").onclick = example;
   $("openDebug").onclick = () => openDebugger();
-  return function openDebugger(transaction) {
+  return function openDebugger(transaction, simulation) {
     show("traceForm", !testing);
     dialog.showModal();
+    if(simulation)return display({label:"Simulation · "+short(simulation.blockHash),empty:"Only call and state traces were requested for this simulation."},
+      {calls:simulation.calls,state:simulation.state},null);
     if (testing) {
       if (!transaction) return example();
       const calls = transaction.frames.map((frame, i) => ({

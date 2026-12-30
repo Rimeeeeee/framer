@@ -9,6 +9,8 @@ license = "MIT OR Apache-2.0"
 alloy-consensus = "2.9.0"
 alloy-eips = "2.9.0"
 alloy-primitives = { version = "1.7.3", features = ["serde"] }
+alloy-dyn-abi = "1.7.3"
+alloy-json-abi = "1.7.3"
 lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "9e2be15fa108cebd2b374f20e7e5955af6cacdbf", default-features = false, features = ["std"] }
 alloy-signer = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }
 alloy-signer-local = { git = "https://github.com/Rimeeeeee/alloy", rev = "c0455bf16389f50c80c8e48e381cc19476c150f5" }

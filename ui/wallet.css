@@ -184,6 +184,36 @@ body.busy button { cursor: wait }
 body.busy #compose { pointer-events: none }
 button[aria-busy=true] { opacity: .65 }
 #setupText { overflow-wrap: anywhere }
+.compact { flex-wrap: wrap; gap: 6px; justify-content: start; margin: 12px 0 }
+.compact button { font-size: 13px; padding: 8px 10px }
+#templateName { width: 150px; height: 36px; font-size: 13px; flex: 1 }
+#tools { width: min(850px,96vw); max-width: none; max-height: 94dvh; background: var(--panel); color: inherit }
+#tools::backdrop { background: #03131099; backdrop-filter: blur(4px) }
+#toolTabs { margin: 20px 0 10px }
+#tools textarea { width: 100%; min-height: 65px; height: auto; padding: 12px; font: 13px/1.6 ui-monospace,monospace; resize: vertical; margin-top: 6px }
+#tools .row label { flex: 1; min-width: 0 }
+#tools .check { display: flex; align-items: center; gap: 10px }
+#savedFilter { margin-top: 16px }
+.savedRow { margin-top: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.gasRow { display: grid; gap: 4px; margin-top: 12px; font-size: 13px }
+.gasRow meter { width: 100%; height: 15px; accent-color: var(--green) }
+.gasRow code { margin: 0; font-size: 12px }
+#simulation,#gasProfile:not(:empty),#executionComparison:not(:empty) { margin-top: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 14px }
+h3 { margin: 0 0 8px; font-size: 16px }
+.frame.linked > .body { border-left: 3px solid var(--green) }
+.drag { cursor: grab; font-size: 22px }
+.drag:active { cursor: grabbing }
+.tokenFields .row label:first-child { flex: 3 }
+.tokenFields .row label:last-child { flex: 1 }
+#stepTools input { min-width: 130px; flex: 1; width: auto }
+body:has(#tools[open]) { overflow: hidden }
+@media(max-width:520px) {
+  #tools { padding: 18px }
+  #tools .row:has(label) { flex-direction: column; align-items: stretch }
+  header .actions { flex-wrap: wrap; justify-content: flex-end }
+  .tools > .drag { display: none }
+  .brand { width: 105px }
+}
 #openDebug { padding: 8px }
 #debug { width: min(1050px, 96vw); max-width: none; max-height: 94dvh; color: inherit; padding: 24px }
 #debug::backdrop { background: #03131099; backdrop-filter: blur(5px) }
@@ -211,6 +241,7 @@ body:has(#debug[open]) { overflow: hidden }
 #traceList button:hover { background: var(--panel) }
 #traceList b { white-space: pre; font-weight: 600; overflow: hidden; text-overflow: ellipsis }
 #traceList button span { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#traceList meter { grid-column: 1 / -1; width: 100%; height: 5px; accent-color: var(--green) }
 #traceList [aria-current=true], #traceList [aria-current=true]:hover { background: var(--accent); color: var(--green); box-shadow: inset 3px 0 var(--green) }
 #traceDetail { padding: 19px 22px }
 #traceDetail h3 { margin: 0 0 12px; font-size: 16px; overflow-wrap: anywhere }

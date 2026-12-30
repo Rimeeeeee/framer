@@ -7,6 +7,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/wallet.css">
   <script src="/wallet.js" defer></script>
+  <script src="/workbench.js" defer></script>
   <script src="/debugger.js" defer></script>
 </head>
 <body>
@@ -65,6 +66,7 @@
       <span class="pill"><i id="dot"></i><span id="network">Hegota devnet 1</span></span>
       <a id="testLink" href="/test">Test mode</a>
       <button id="openDebug" class="quiet"><svg><use href="#call"/></svg>Debugger</button>
+      <button id="openTools" class="quiet">Tools</button>
       <div id="theme" class="segments" role="group" aria-label="Appearance">
         <button data-theme="light" title="Light mode" aria-label="Light mode"><svg><use href="#sun"/></svg></button>
         <button data-theme="system" title="Use system theme" aria-label="Use system theme"><svg><use href="#system"/></svg></button>
@@ -179,6 +181,12 @@
           </section>
           <form id="compose">
             <div class="row"><h2>Transaction</h2><span id="count" class="badge"></span></div>
+            <div class="row compact"><input id="templateName" aria-label="Template name" placeholder="Template name" maxlength="100"><button type="button" class="quiet" id="saveTemplate">Save template</button><button type="button" class="quiet" id="openDraft">Open JSON</button><button type="button" class="quiet" id="exportDraft">Export JSON</button></div>
+            <input type="file" id="draftFile" accept=".json" hidden>
+            <details><summary>Transaction conditions</summary>
+              <label>Expires at<input type="datetime-local" id="expiry"></label>
+              <small>The canonical verifier rejects the whole transaction after this time. Custom conditions and separate payers use the envelope editor in Tools.</small>
+            </details>
             <div id="batch" hidden>
               <label><input type="checkbox" id="atomic" checked>Atomic batch</label>
               <small id="batchHelp"></small>
@@ -199,7 +207,13 @@
               <div><dt>Maximum fee</dt><dd id="reviewFee"></dd></div>
               <div><dt>Gas limit</dt><dd id="reviewGas"></dd></div>
               <div><dt>Nonce</dt><dd id="reviewNonce"></dd></div>
+              <div><dt>Encoded size</dt><dd id="reviewSize"></dd></div>
+              <div><dt>Proof witness</dt><dd id="reviewProof"></dd></div>
+              <div id="reviewExpiryRow" hidden><dt>Expires at</dt><dd id="reviewExpiry"></dd></div>
             </dl>
+            <button id="simulate" class="outline wide">Simulate batch</button>
+            <div id="simulation" hidden></div>
+            <button id="editEnvelope" class="quiet wide">Open full envelope in Tools</button>
             <p id="reviewHelp" class="note"></p>
             <div id="unsigned">
               <button id="sign" class="primary wide">Sign transaction</button>
@@ -216,6 +230,8 @@
             <code id="receiptHash"></code>
             <button id="debugReceipt" class="outline wide"><svg><use href="#call"/></svg>Inspect transaction</button>
             <div id="frames" class="timeline"></div>
+            <div id="gasProfile"></div>
+            <div id="executionComparison"></div>
             <details><summary>Full receipt</summary><pre id="rawReceipt"></pre></details>
             <button id="done" class="primary wide">Back to wallet</button>
           </section>
@@ -223,6 +239,42 @@
       </div>
     </section>
   </main>
+  <dialog id="tools" class="panel" aria-labelledby="toolsTitle">
+    <div class="row"><h2 id="toolsTitle">Transaction tools</h2><button id="closeTools" aria-label="Close tools">×</button></div>
+    <div class="segments" id="toolTabs">
+      <button data-pane="abi">ABI</button><button data-pane="saved">Saved</button><button data-pane="envelope">Envelope</button>
+    </div>
+    <section id="abiPane">
+      <label>Contract ABI JSON<textarea id="abiJson" rows="6" spellcheck="false"></textarea></label>
+      <button id="ercAbi" class="quiet">Use ERC-20 ABI</button>
+      <form id="abiForm">
+        <div class="row">
+          <label>Operation<select id="abiKind"><option value="input">Decode calldata</option><option value="output">Decode return values</option><option value="error">Decode revert</option><option value="event">Decode event</option><option value="encode">Encode call</option></select></label>
+          <label>Function signature<input id="abiFunction" placeholder="transfer(address,uint256)"></label>
+        </div>
+        <label id="abiArgLabel">Arguments as JSON strings<textarea id="abiArgs" rows="2" placeholder='["0x…","1000"]'></textarea></label>
+        <label>Hex data<textarea id="abiData" rows="3" spellcheck="false"></textarea></label>
+        <label id="abiTopicLabel">Event topics as JSON<textarea id="abiTopics" rows="2">[]</textarea></label>
+        <button class="primary wide">Process ABI</button>
+      </form>
+      <pre id="abiResult" role="status"></pre>
+    </section>
+    <section id="savedPane" hidden>
+      <p>Templates stay in this browser. Signed transaction history is stored in the encrypted wallet. Test history stays in this tab.</p>
+      <input id="savedFilter" type="search" aria-label="Search saved transactions" placeholder="Search by name, hash, address or chain">
+      <div id="savedList"></div>
+    </section>
+    <section id="envelopePane" hidden>
+      <p>Edit every frame in a full EIP-8141 transaction, including custom proof and verification frames, fee payers and conditions. Import proof bytes produced by the account’s signing policy after all fields are final.</p>
+      <label>Transaction JSON<textarea id="envelopeJson" rows="12" spellcheck="false"></textarea></label>
+      <label>Or signed raw transaction<textarea id="envelopeRaw" rows="3" placeholder="0x06…" spellcheck="false"></textarea></label>
+      <label>RPC URL<input type="url" id="envelopeRpc"></label>
+      <div class="row compact"><button id="inspectEnvelope" class="outline">Inspect</button><button id="simulateEnvelope" class="outline">Validate and simulate</button></div>
+      <pre id="envelopeResult" role="status"></pre>
+      <label class="check"><input type="checkbox" id="confirmEnvelope">I reviewed the sender, payer, frames and maximum fee.</label>
+      <button id="sendEnvelope" class="primary wide" disabled>Send external envelope</button>
+    </section>
+  </dialog>
   <dialog id="debug" aria-labelledby="debugTitle" class="panel">
     <div class="row">
       <h2 id="debugTitle"><svg><use href="#call"/></svg>Transaction debugger</h2>
@@ -256,6 +308,11 @@
         <button id="traceNext" class="outline" aria-label="Next item">→</button>
         <button class="quiet" id="traceFailure">Next error</button>
       </div>
+      <div class="row compact" id="stepTools" hidden>
+        <button id="stepInto" class="outline">Step into</button><button id="stepOver" class="outline">Step over</button><button id="stepOut" class="outline">Step out</button>
+        <input id="breakpoint" aria-label="Opcode breakpoints" placeholder="PC 16 or opcode REVERT">
+        <button id="runBreakpoint" class="outline">Run to breakpoint</button>
+      </div>
       <div class="traceGrid">
         <div id="traceList" aria-label="Trace entries"></div>
         <section id="traceDetail" aria-label="Selected trace entry"></section>
@@ -274,10 +331,12 @@
   </template>
   <template id="editor">
     <div class="row tools">
+      <button type="button" class="drag" draggable="true" title="Drag frame" aria-label="Drag frame">⠿</button>
       <label>Action<select name="kind">
         <option value="transfer">Send ETH</option>
         <option value="call">Contract call</option>
         <option value="default">Entry point call</option>
+        <option value="token">ERC-20 transfer</option><option value="approve">ERC-20 approval</option>
       </select></label>
       <button type="button" class="up" title="Move up" aria-label="Move up"><svg><use href="#chevron"/></svg></button>
       <button type="button" class="down" title="Move down" aria-label="Move down"><svg><use href="#chevron"/></svg></button>
@@ -288,6 +347,13 @@
     <label><span class="targetLabel">Recipient address</span><input name="to" placeholder="0x…" required spellcheck="false" autocomplete="off" pattern="0x[0-9a-fA-F]{40}"></label>
     <label>Amount<div class="input"><input name="amount" inputmode="decimal" required placeholder="0.00" pattern="[0-9]+([.][0-9]{1,18})?" maxlength="79"><b>ETH</b></div></label>
     <label>Calldata<textarea name="data" spellcheck="false" rows="2" placeholder="0x"></textarea></label>
+    <div class="tokenFields" hidden>
+      <label>Recipient or spender<input name="tokenTo" spellcheck="false" placeholder="0x…"></label>
+      <div class="row"><label>Token amount<input name="tokenAmount" inputmode="decimal" placeholder="0"></label><label>Token decimals<input name="decimals" type="number" min="0" max="77" value="18"></label></div>
+      <small>Verify the token decimals. Approval grants the spender permission to spend this amount.</small>
+    </div>
+    <label>Run after frame succeeds<select name="dependency"><option value="">No dependency</option></select></label>
+    <small>Selecting a dependency joins the intervening frames into one atomic group.</small>
     <details class="limits">
       <summary>Gas limits</summary>
       <div class="row">

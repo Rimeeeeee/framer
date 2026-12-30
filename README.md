@@ -2,6 +2,26 @@
 
 Framer is a local wallet for Hegota devnet 1. It batches ETH transfers and contract calls in EIP-8141 transactions using an imported Ethereum key or a leanSPHINCS smart account.
 
+## Workbench
+
+The frame editor supports dragging actions, keyboard reorder buttons, ERC-20 transfers and approvals, and dependencies through atomic groups. Choose **Run after frame succeeds** to join the intervening actions into one atomic group. Removing the atomic link removes the dependency. Verify token decimals before building token calls.
+
+**Export JSON** saves an unsigned draft. **Open JSON** rebuilds its actions and expiry. **Save template** stores a named draft in browser storage. **Tools → Saved** searches templates and the unlocked wallet’s history, inspects transactions and rebuilds their actions with a fresh nonce. Rebuilding history clears the old expiry. The encrypted vault retains up to 30 signed transactions within a size limit, including replacements. Test history lasts until the page reloads.
+
+Set **Expires at** under **Transaction conditions** to insert the canonical expiry verification frame. The verifier must already be deployed on the selected devnet. Expiry reserves one of the 64 frame slots. Custom conditions can use verifier frames in the envelope editor.
+
+**Simulate batch** runs the reviewed draft through the node’s `debug_traceCall` with a mux tracer at a fixed block hash. Native proof placeholders allow unsigned simulation without consuming a signature. This executes the whole batch and reports call outcomes and account/storage changes. It does not validate the eventual signatures. Network state can change before mining. The node must support frame calls, native proof placeholders, `callTracer`, `prestateTracer` and `muxTracer`.
+
+The review reports encoded size and proof witness bytes. Receipts show per-frame execution and state gas, including failed and rolled-back frames. If the transaction hash matches the last simulation, the receipt compares expected and actual frame execution.
+
+**Tools → ABI** accepts a JSON ABI for calldata, return values, event logs and revert decoding. It also encodes arguments for a full function signature. ERC-20 definitions are included. Enter numeric arguments as decimal strings to preserve precision. Contract ABIs are supplied by the user.
+
+## External verification and payment policies
+
+**Tools → Envelope** inspects a full EIP-8141 transaction JSON or signed raw envelope. Every proof, verifier, payer and action frame is preserved. This supports envelopes prepared by sponsored accounts, multisignature accounts or custom verification contracts. Their account-specific signers must supply the final proof bytes. Framer’s built-in wallets keep their existing single-key verification policy and pay their own fees.
+
+You can export the reviewed wallet transaction into this editor, edit its frames, pass it to the appropriate signer, then import the signed envelope. Editing signed fields requires new proofs. **Validate and simulate** uses `eth_simulateFrameTransaction` and a full-proof call trace. Sending rechecks the chain, confirms the inspected hash and validates the envelope before submission. The node’s admission policy determines which account and payer configurations it accepts.
+
 ## Run
 
 Run `./run.sh` and open http://127.0.0.1:8141. The launcher runs `cargo run --locked` from the project directory. The Rust executable embeds the UI. Stop it with Ctrl+C.
@@ -23,6 +43,8 @@ Open **Debugger** from the header. Enter a mined transaction hash and a trusted 
 - **State changes** compares accounts and storage slots from the node’s prestate tracer in diff mode.
 
 **Save JSON** exports loaded traces. **Open JSON** reads a saved bundle or a single tracer result locally. In test mode, **Debugger** opens a scripted nested revert. Simulated receipts show only the frame outcomes because no contract bytecode ran.
+
+Use **Step into**, **Step over** and **Step out** on opcode traces. **Run to breakpoint** accepts a decimal PC or an opcode name and advances to its next occurrence. Memory supports byte offsets, and storage supports slot/value filtering. Call entries show their parents and gas usage. Select a call to collapse or expand its children, or send its input, output, revert or logs to the ABI decoder.
 
 ## Tests
 

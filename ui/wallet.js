@@ -73,7 +73,7 @@ function on(id, task) {
 function section(id) {
   for (const name of ["setup", "compose", "review", "receipt"]) show(name, name === id);
   if (testing) $("testSigner").disabled = $("testFailure").disabled = id !== "compose";
-  if (id === "compose") updateBuilder();
+  if (id === "compose") { prefix(); updateBuilder(); }
 }
 
 const short = (v) => v ? v.slice(0, 8) + "…" + v.slice(-6) : "";
@@ -100,6 +100,7 @@ function heading(el, i, frame, subtitle) {
   const link = subtitle == null && frame.atomic ? " · Linked to #" + (i + 1) : "";
   label(el, ".mode", "#" + i + " · " + mode + link);
   label(el, "strong", title[mode]);
+  if(mode==="Verify" && to===state.templates.expiry?.to)label(el,"strong","Expiry check");
   label(el, ".sub", subtitle ?? [amount ? eth(amount) + " ETH" : "", short(to)].filter(Boolean).join(" → "));
   el.classList.toggle("linked", frame.atomic);
 }
@@ -123,9 +124,10 @@ function timeline(id, frames, sender, receipts) {
     const el = $("frame").content.firstElementChild.cloneNode(true);
     const proof = f.mode === "Proof";
     const verify = f.mode === "Verify";
+    const expiry=verify && f.to===state.templates.expiry?.to;
     const signer = f.to === state.templates.ethereum.to ? "secp256k1" : "leanSPHINCS";
     heading(el, i, f, proof ? signer + " · " + number(f.bytes) + " bytes" :
-      verify ? "Execution and payment" : eth(f.amount) + " ETH" + (f.data ? " · " + number(f.bytes) + " bytes" : ""));
+      verify ? expiry ? "Transaction deadline" : "Execution and payment" : eth(f.amount) + " ETH" + (f.data ? " · " + number(f.bytes) + " bytes" : ""));
     if (!proof && !verify) {
       const target = document.createElement("code");
       target.textContent = f.to;
@@ -149,6 +151,11 @@ function timeline(id, frames, sender, receipts) {
     row("Execution gas", number(f.execution));
     row("State gas", number(f.state));
     if (f.data != null) row("Calldata", f.data);
+    if(f.data?.length===138 && /^0x(a9059cbb|095ea7b3)/.test(f.data)) {
+      row("Decoded selector",f.data.slice(2,10)==="a9059cbb"?"transfer(address,uint256)":"approve(address,uint256)");
+      row("Recipient / spender","0x"+f.data.slice(34,74));
+      row("Token base units",BigInt("0x"+f.data.slice(74)).toString());
+    }
     el.querySelector(".body").append(dl);
     if (receipts) {
       const r = receipts[i];
@@ -169,9 +176,10 @@ function timeline(id, frames, sender, receipts) {
 function readAction(el) {
   const val = name => field(el, name).value.trim();
   const entryPoint = val("kind") === "default";
+  const token = ["token","approve"].includes(val("kind"));
   return {
-    to: val("to"), amount: entryPoint ? "0" : val("amount"), entryPoint,
-    data: val("kind") === "transfer" ? null : val("data") || "0x",
+    to: val("to"), amount: entryPoint || token ? "0" : val("amount"), entryPoint,
+    data: token ? tokenCalldata(el) : val("kind") === "transfer" ? null : val("data") || "0x",
     execution: Number(val("execution")), state: Number(val("state")),
     atomic: !!el.nextElementSibling && field(el, "atomic").checked,
   };
@@ -181,23 +189,33 @@ function updateBuilder() {
   if (!$("actions").firstChild) return addFrame();
   const items = editors();
   const count = items.length + 2;
-  const full = count >= state.templates.max;
-  text("count", count + " frames");
+  const reserved = $("expiry").value ? 1 : 0;
+  const full = count + reserved >= state.templates.max;
+  text("count", count + reserved + " frames");
   show("batch", count > 3);
   $("add").disabled = full;
   let links = 0, wei = 0n, valid = true;
   items.forEach((el, index) => {
     const f = readAction(el);
     const call = f.data != null;
-    heading(el, index + 2, { ...f, mode: f.entryPoint ? "Default" : "Sender" });
+    const token = ["token","approve"].includes(field(el,"kind").value);
+    heading(el, index + 2 + reserved, { ...f, mode: f.entryPoint ? "Default" : "Sender" });
     label(el, ".kindHelp", f.entryPoint ? "The protocol entry point calls the contract with zero ETH." :
       call ? "Your wallet calls the contract. Use 0x for empty calldata." : "Use an address without contract code.");
     label(el, ".targetLabel", call ? "Contract address" : "Recipient address");
     const amount = field(el, "amount");
-    amount.disabled = amount.closest("label").hidden = f.entryPoint;
+    amount.disabled = amount.closest("label").hidden = f.entryPoint || token;
+    el.querySelector(".tokenFields").hidden = !token;
+    for (const name of ["tokenTo","tokenAmount","decimals"]) field(el,name).disabled = !token;
     const data = field(el, "data");
-    data.closest("label").hidden = !call;
-    data.setCustomValidity(call && !/^0x([a-fA-F0-9]{2})*$/.test(f.data) ? "Enter 0x followed by complete hex bytes." : "");
+    data.closest("label").hidden = !call || token;
+    data.setCustomValidity(!token && call && !/^0x([a-fA-F0-9]{2})*$/.test(f.data) ? "Enter 0x followed by complete hex bytes." : "");
+    field(el,"tokenAmount").setCustomValidity(token && !f.data ? "Enter a valid token recipient, amount and decimals." : "");
+    const dep=field(el,"dependency"), chosen=dep.value;
+    dep.replaceChildren(new Option("No dependency",""));
+    items.slice(0,index).forEach((_,i)=>dep.add(new Option("Frame #"+(i+2+reserved),String(i+2+reserved))));
+    dep.value=chosen;
+    if(chosen && items.slice(Number(chosen)-2-reserved,index).some(row=>!field(row,"atomic").checked))dep.value="";
     el.querySelector(".up").disabled = !index;
     el.querySelector(".down").disabled = !el.nextElementSibling;
     el.querySelector(".remove").disabled = count === 3;
@@ -212,8 +230,8 @@ function updateBuilder() {
     const outcome = $("testFailure");
     const previous = outcome.value;
     outcome.replaceChildren(new Option("All frames succeed", ""));
-    items.forEach((el, i) => outcome.add(new Option("Fail #" + (i + 2) + " · " + el.querySelector("strong").textContent, i + 2)));
-    if (previous && Number(previous) < count) outcome.value = previous;
+    items.forEach((el, i) => outcome.add(new Option("Fail #" + (i + 2 + reserved) + " · " + el.querySelector("strong").textContent, i + 2 + reserved)));
+    if (previous && Number(previous) < count + reserved && Number(previous)>=2+reserved) outcome.value = previous;
   }
   $("atomic").indeterminate = links > 0 && links < items.length - 1;
   $("atomic").checked = links === items.length - 1;
@@ -244,11 +262,17 @@ function addFrame(source, sample) {
     updateBuilder();
   };
   el.querySelector(".duplicate").onclick = () => addFrame(el);
+  field(el,"dependency").onchange=()=>{
+    const value=field(el,"dependency").value;
+    if(value)for(let i=Number(value)-2-($("expiry").value?1:0);i<editors().indexOf(el);i++)field(editors()[i],"atomic").checked=true;
+    updateBuilder();
+  };
   // Batch boundaries stay in place when swapping the actions on either side.
   function swap(first, second) {
     const a = field(first, "atomic"), b = field(second, "atomic");
     [a.checked, b.checked] = [b.checked, a.checked];
     first.before(second);
+    editors().forEach(row=>field(row,"dependency").value="");
     updateBuilder();
   }
   el.querySelector(".up").onclick = () => swap(el.previousElementSibling, el);
@@ -267,6 +291,7 @@ function addFrame(source, sample) {
     field(el, "kind").onchange();
     el.open = false;
   } else if (el.previousElementSibling) el.querySelector("summary").focus();
+  return el;
 }
 $("actions").oninput = updateBuilder;
 $("compose").addEventListener("invalid", event => {
@@ -280,7 +305,10 @@ on("add", () => addFrame());
 
 function prefix() {
   const kind = testing || state.unlocked ? (state.ethereum ? "ethereum" : "pq") : $("draftSigner").value;
-  timeline("prefix", [state.templates[kind], state.templates.verify], address);
+  const frames=[state.templates[kind]];
+  if($("expiry").value)frames.push({...state.templates.expiry,data:"0x"+BigInt(expiryTimestamp()).toString(16).padStart(16,"0")});
+  frames.push(state.templates.verify);
+  timeline("prefix", frames, address);
 }
 $("draftSigner").onchange = prefix;
 function clearCredentials() {
@@ -444,6 +472,12 @@ function review(p, signed = false) {
   timeline("reviewFrames", p.frames, p.sender);
   text("reviewAmount", eth(p.amount) + " ETH");
   text("reviewGas", number(p.gas));
+  text("reviewSize",p.encodedBytes == null ? "—" : number(p.encodedBytes)+" bytes");
+  text("reviewProof",p.proofBytes == null ? "—" : number(p.proofBytes)+" bytes");
+  show("reviewExpiryRow",!!p.expiry);
+  if(p.expiry)text("reviewExpiry",new Date(p.expiry*1000).toLocaleString());
+  show("simulate",!signed);
+  show("simulation",false);
   text("reviewFee", eth(p.maxFee) + " ETH");
   text("reviewNonce", p.nonce);
   text("reviewChain", "Chain " + p.chainId);
@@ -476,6 +510,8 @@ function receipt(result) {
   text("rawReceipt", JSON.stringify(result.receipt, null, 2));
   $("actions").replaceChildren();
   $("atomic").checked = true;
+  $("expiry").value="";
+  recordReceipt(result);
   $("outcome").scrollIntoView({ block: "nearest" });
 }
 
@@ -510,7 +546,7 @@ on("attachForm", async () => {
 });
 on("compose", async () => {
   if ((!testing && !state.unlocked) || $("preview").disabled) return;
-  review(await api("preview", { frames: editors().map(readAction) }));
+  review(await api("preview", { frames: editors().map(readAction), expiry: expiryTimestamp() }));
 });
 on("edit", () => reviewed.replaces ? review(state.prepared, true) : section("compose"));
 on("sign", async () => {
@@ -579,7 +615,7 @@ async function testAction(action, fields) {
   if (action === "preview" || action === "bump") {
     const price = action === "bump" ? Math.ceil(p.price * 1.125) : 3_000_000_000;
     const frames = fields.frames || p.inputs;
-    const preview = await post("/test/frames", { frames, price, sender: address, ethereum: state.ethereum, nonce: state.nonce });
+    const preview = await post("/test/frames", { frames, price, sender: address, ethereum: state.ethereum, nonce: state.nonce, expiry: fields.expiry ?? p?.expiry });
     if (toWei(preview.amount) + toWei(preview.maxFee) > state.balance)
       throw Error("Insufficient simulated balance for all frames and the maximum fee.");
     return { ...preview, inputs: frames, price, replaces: p?.hash };

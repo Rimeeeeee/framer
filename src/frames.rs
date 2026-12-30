@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionFrame {
     pub to: Address,
@@ -33,6 +33,18 @@ fn verify() -> Frame {
             execution: 10_000,
             state: 0,
         },
+        ..Default::default()
+    }
+}
+pub fn expiry_frame(deadline: u64) -> Frame {
+    Frame {
+        mode: FrameMode::Verify,
+        target: alloy_eips::eip8141::EXPIRY_VERIFIER.into(),
+        limits: FrameLimits {
+            execution: 10_000,
+            state: 0,
+        },
+        data: deadline.to_be_bytes().to_vec().into(),
         ..Default::default()
     }
 }
@@ -123,7 +135,7 @@ fn describe(f: &Frame, call: bool) -> Value {
         "mode": mode, "to": f.target_address(),
         "flags": f.flags, "atomic": f.is_atomic_batch(), "amount": format_ether(f.value),
         "execution": f.limits.execution, "state": f.limits.state,
-        "data": call.then_some(&f.data), "bytes": f.data.len(),
+        "data": (call || (!f.mode.is_proof() && !f.data.is_empty())).then_some(&f.data), "bytes": f.data.len(),
         "witness": f.proof().map(|claim| f.data.len() - claim.encoded.len())
     })
 }
@@ -132,7 +144,8 @@ pub fn templates() -> Value {
     json!({
         "ethereum": describe(&OpenWallet::proof_template(true), false),
         "pq": describe(&OpenWallet::proof_template(false), false),
-        "verify": describe(&verify(), false), "entryPoint": ENTRY_POINT, "max": MAX_FRAMES
+        "verify": describe(&verify(), false), "entryPoint": ENTRY_POINT, "max": MAX_FRAMES,
+        "expiry":describe(&expiry_frame(0),true)
     })
 }
 
@@ -152,7 +165,10 @@ pub fn summary(tx: &TxEip8141, calls: &[usize]) -> Result<Value> {
     Ok(
         json!({"hash":tx.tx_hash(), "amount":format_ether(total(tx)?),
         "maxFee":format_ether(tx.fees.max_fee), "chainId":tx.chain_id, "nonce":tx.nonce.to_string(),
-        "gas":tx.gas_limit(), "sender":tx.sender, "frames":describe_all(tx, calls)}),
+        "gas":tx.gas_limit(), "sender":tx.sender, "frames":describe_all(tx, calls),
+        "encodedBytes":tx.eip2718_encoded_length(),
+        "proofBytes":tx.frames.iter().filter_map(|f| f.proof()).map(|c| c.proof.len()).sum::<usize>(),
+        "expiry":tx.frames.iter().find(|f| f.is_expiry_verifier()).map(|f| u64::from_be_bytes(f.data[..8].try_into().unwrap()))}),
     )
 }
 
