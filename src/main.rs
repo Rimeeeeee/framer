@@ -1,5 +1,6 @@
 mod abi;
 mod frames;
+mod migration;
 mod wallet;
 mod workbench;
 
@@ -34,6 +35,7 @@ struct Draft {
     calls: Vec<usize>,
     genesis: B256,
     replaces: Option<B256>,
+    migration: bool,
 }
 type Shared = Arc<Mutex<App>>;
 struct ApiError(anyhow::Error);
@@ -207,7 +209,8 @@ fn view(app: &App) -> Result<Value> {
         "ethereum": app.wallet.as_ref().is_some_and(|w| w.data.ethereum),
         "address": app.wallet.as_ref().and_then(|w| w.ethereum_address().ok().flatten()),
         "publicKey": app.wallet.as_ref().filter(|w| !w.data.ethereum).map(|w| hex::encode_prefixed(w.public_key())),
-        "used": app.wallet.as_ref().map(|w| w.data.used), "budget": wallet::SIGNING_BUDGET,
+        "used": app.wallet.as_ref().map(|w| w.used()), "budget": wallet::SIGNING_BUDGET,
+        "migration":app.wallet.as_ref().and_then(migration::view),
         "accounts": app.wallet.as_ref().map(|w| &w.data.accounts),
         "history": app.wallet.as_ref().map(|w| &w.data.history),
         "prepared": prepared.map(Prepared::review).transpose()?}),
@@ -224,6 +227,7 @@ struct Action {
     frames: Option<Vec<ActionFrame>>,
     hash: Option<String>,
     expiry: Option<u64>,
+    confirm: Option<bool>,
 }
 impl Action {
     fn text<'a>(&'a self, value: &'a Option<String>, name: &str) -> Result<&'a str> {
@@ -278,6 +282,34 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
             ensure!(app.wallet.is_some(), "Unlock your wallet");
             json!({"vault":std::fs::read_to_string(&app.path)?})
         }
+        "migration_prepare" => migration::prepare(&mut app).await?,
+        "migration_backup" => {
+            let path = app.path.clone();
+            let w = app.wallet.as_mut().context("Unlock your wallet")?;
+            let m = w
+                .data
+                .migration
+                .as_mut()
+                .context("Prepare migration first")?;
+            m.backed_up = true;
+            w.save(&path)?;
+            json!({"vault":std::fs::read_to_string(&app.path)?})
+        }
+        "migration_sign" => {
+            ensure!(
+                req.confirm == Some(true),
+                "Confirm the backup and irreversible ECDSA retirement"
+            );
+            ensure!(
+                app.draft.as_ref().is_some_and(|d| d.migration),
+                "Review migration first"
+            );
+            sign(
+                &mut app,
+                req.text(&req.hash, "the migration hash")?.parse()?,
+            )
+            .await?
+        }
         "initcode" => {
             let wallet = app.wallet.as_ref().context("Unlock your wallet")?;
             ensure!(
@@ -329,7 +361,13 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
             );
             preview(&mut app, None).await?
         }
-        "sign" => sign(&mut app, req.text(&req.hash, "the preview hash")?.parse()?).await?,
+        "sign" => {
+            ensure!(
+                !app.draft.as_ref().is_some_and(|d| d.migration),
+                "Use the migration confirmation to sign"
+            );
+            sign(&mut app, req.text(&req.hash, "the preview hash")?.parse()?).await?
+        }
         "send" => {
             send(
                 &mut app,
@@ -337,7 +375,10 @@ async fn action_inner(state: Shared, mut req: Action) -> Result<Value> {
             )
             .await?
         }
-        "receipt" => receipt(&app, req.text(&req.hash, "a transaction hash")?).await?,
+        "receipt" => {
+            migration::reconcile(&mut app).await?;
+            receipt(&app, req.text(&req.hash, "a transaction hash")?).await?
+        }
         _ => bail!("Unknown action"),
     };
     Ok(response)
@@ -469,6 +510,13 @@ async fn current(app: &App) -> Result<Account> {
 async fn check_code(app: &App, address: Address) -> Result<()> {
     let wallet = app.wallet.as_ref().context("Unlock your wallet")?;
     let code = rpc(app, "eth_getCode", json!([address, "latest"])).await?;
+    if !wallet.data.ethereum && wallet.data.migration.is_some() {
+        ensure!(
+            wallet.ethereum_address()? == Some(address) && migration::matches(app).await?,
+            "The address no longer has this wallet's PQ delegation and key"
+        );
+        return Ok(());
+    }
     if wallet.data.ethereum {
         ensure!(
             wallet.ethereum_address()? == Some(address),
@@ -476,7 +524,7 @@ async fn check_code(app: &App, address: Address) -> Result<()> {
         );
         ensure!(
             code == "0x",
-            "This imported EOA has delegated code. Framer currently supports undelegated EOAs."
+            "This address already has delegated code. Restore its PQ migration backup if it was migrated with Framer."
         );
         return Ok(());
     }
@@ -560,6 +608,7 @@ async fn deploy(app: &mut App, from: Option<&str>) -> Result<Value> {
     Ok(json!({"deployment":hash}))
 }
 async fn refresh(app: &mut App) -> Result<Value> {
+    migration::reconcile(app).await?;
     let mut account = current(app).await?;
     if account.address.is_zero() {
         let hash = account.deployment.context("Missing deployment hash")?;
@@ -688,6 +737,7 @@ async fn prepare(
     check_code(app, account.address).await?;
     let wallet = app.wallet.as_ref().unwrap();
     let previous = wallet.data.prepared.as_ref();
+    let migration = previous.is_some_and(|p| p.migration);
     let (frames, mut calls, old) = if let Some(previous) = previous {
         ensure!(
             previous.chain_id == account.chain_id && previous.genesis == account.genesis,
@@ -703,6 +753,9 @@ async fn prepare(
             "Invalid saved transaction"
         );
         old.frames[0] = wallet.proof_frame()?;
+        if migration {
+            old.frames[1] = wallet.pq_proof();
+        }
         (
             old.frames,
             previous.calls.clone(),
@@ -773,15 +826,23 @@ async fn prepare(
         tx.eip2718_encoded_length() <= 128 * 1024,
         "The encoded transaction exceeds the default 128 KiB pool limit"
     );
-    check_actions(app, &tx, &calls).await?;
+    if migration {
+        migration::check_balance(app, &tx).await?;
+    } else {
+        check_actions(app, &tx, &calls).await?;
+    }
     let replaces = previous.map(|p| p.hash);
     let mut summary = frames::summary(&tx, &calls)?;
     summary["replaces"] = json!(replaces);
+    if migration {
+        summary["migration"] = json!(true);
+    }
     app.draft = Some(Draft {
         tx,
         calls,
         genesis: account.genesis,
         replaces,
+        migration,
     });
     Ok(summary)
 }
@@ -810,22 +871,28 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
         count == U256::from(tx.nonce),
         "Nonce changed. Refresh your wallet."
     );
-    check_actions(app, tx, &draft.calls).await?;
-    let Draft { mut tx, calls, .. } = app.draft.take().unwrap();
+    if draft.migration {
+        migration::check_draft(w, tx)?;
+        migration::check_balance(app, tx).await?;
+    } else {
+        check_actions(app, tx, &draft.calls).await?;
+    }
+    let Draft {
+        mut tx,
+        calls,
+        migration,
+        ..
+    } = app.draft.take().unwrap();
     let path = app.path.clone();
     let w = app.wallet.as_mut().unwrap();
-    ensure!(
-        w.data.ethereum || w.data.used < wallet::SIGNING_BUDGET,
-        "Signing budget exhausted. Move to a new key before reaching the limit."
-    );
     // Persist the reservation before signing so crashes and rejected submissions consume budget.
-    w.data.used = w
-        .data
-        .used
-        .checked_add(1)
-        .context("Signing counter exhausted")?;
+    w.reserve(migration)?;
     w.save(&path)?;
-    w.sign_transaction(&mut tx)?;
+    if migration {
+        w.sign_migration(&mut tx)?;
+    } else {
+        w.sign_transaction(&mut tx)?;
+    }
     ensure!(tx.tx_hash() == hash, "Signed transaction changed");
     let mut raw = Vec::new();
     tx.eip2718_encode(&mut raw);
@@ -842,6 +909,7 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
         chain_id: account.chain_id,
         genesis: account.genesis,
         nonce: tx.nonce,
+        migration,
     };
     let review = prepared.review()?;
     let old = w.data.prepared.replace(prepared);
@@ -855,9 +923,9 @@ async fn sign(app: &mut App, hash: B256) -> Result<Value> {
     Ok(review)
 }
 async fn send(app: &mut App, hash: &str) -> Result<Value> {
+    migration::reconcile(app).await?;
     let hash: B256 = hash.parse()?;
     let account = current(app).await?;
-    check_code(app, account.address).await?;
     let prepared = app
         .wallet
         .as_ref()
@@ -876,6 +944,7 @@ async fn send(app: &mut App, hash: &str) -> Result<Value> {
     if result["pending"] == false {
         return Ok(result);
     }
+    check_code(app, account.address).await?;
     let returned = rpc(app, "eth_sendRawTransaction", json!([prepared.raw])).await?;
     ensure!(
         returned
@@ -894,6 +963,7 @@ async fn pending_receipt(app: &App, prepared: &Prepared) -> Result<Value> {
             let tx = prepared.transaction()?;
             return Ok(
                 json!({"hash":hash,"pending":false,"receipt":receipt, "sender":tx.sender,
+                "migration":prepared.migration,"migrationConfirmed":prepared.migration && !app.wallet.as_ref().unwrap().data.ethereum,
                 "frames":frames::describe_all(&tx, &prepared.calls)}),
             );
         }

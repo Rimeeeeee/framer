@@ -48,6 +48,20 @@ pub struct Prepared {
     pub chain_id: u64,
     pub genesis: B256,
     pub nonce: u64,
+    #[serde(default)]
+    pub migration: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Migration {
+    pub seed: B256,
+    pub account: Account,
+    pub used: u32,
+    pub backed_up: bool,
+}
+impl Drop for Migration {
+    fn drop(&mut self) {
+        self.seed.0.zeroize();
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub struct WalletData {
@@ -59,6 +73,8 @@ pub struct WalletData {
     pub prepared: Option<Prepared>,
     #[serde(default)]
     pub history: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub migration: Option<Migration>,
 }
 impl Drop for WalletData {
     fn drop(&mut self) {
@@ -113,6 +129,7 @@ impl OpenWallet {
                 accounts: vec![],
                 prepared: None,
                 history: Vec::new(),
+                migration: None,
             },
             key: derive(password, &salt)?,
             salt,
@@ -122,7 +139,7 @@ impl OpenWallet {
         Ok(wallet)
     }
     pub fn ethereum_address(&self) -> Result<Option<Address>> {
-        if self.data.ethereum {
+        if self.data.ethereum || self.data.migration.is_some() {
             Ok(Some(self.ethereum_signer()?.address()))
         } else {
             Ok(None)
@@ -145,12 +162,73 @@ impl OpenWallet {
     fn ethereum_signer(&self) -> Result<PrivateKeySigner> {
         PrivateKeySigner::from_bytes(&self.data.seed).context("Invalid Ethereum private key")
     }
+    pub fn prepare_migration(&mut self, account: Account) -> Result<()> {
+        ensure!(self.data.ethereum, "This wallet already uses leanSPHINCS");
+        if let Some(m) = &self.data.migration {
+            ensure!(
+                m.account.chain_id == account.chain_id && m.account.genesis == account.genesis,
+                "Reconnect to the network of the pending migration"
+            );
+            return Ok(());
+        }
+        let mut seed = B256::ZERO;
+        OsRng.fill_bytes(&mut seed.0);
+        self.data.migration = Some(Migration {
+            seed,
+            account,
+            used: 0,
+            backed_up: false,
+        });
+        self.public_key.take();
+        Ok(())
+    }
+    fn pq_seed(&self) -> &[u8; 32] {
+        &self
+            .data
+            .migration
+            .as_ref()
+            .map(|m| &m.seed)
+            .unwrap_or(&self.data.seed)
+            .0
+    }
+    pub fn used(&self) -> u32 {
+        if !self.data.ethereum {
+            self.data
+                .migration
+                .as_ref()
+                .map_or(self.data.used, |m| m.used)
+        } else {
+            self.data.used
+        }
+    }
+    pub fn reserve(&mut self, migration: bool) -> Result<()> {
+        if migration || !self.data.ethereum {
+            let count = if let Some(m) = &mut self.data.migration {
+                &mut m.used
+            } else {
+                &mut self.data.used
+            };
+            ensure!(*count < SIGNING_BUDGET, "Signing budget exhausted");
+            *count += 1;
+        }
+        if self.data.ethereum {
+            self.data.used = self
+                .data
+                .used
+                .checked_add(1)
+                .context("Signing count exhausted")?;
+        }
+        Ok(())
+    }
+    pub fn pq_proof(&self) -> Frame {
+        Self::claim(false, &self.public_key())
+    }
     pub fn proof_frame(&self) -> Result<Frame> {
         if self.data.ethereum {
             let key = self.ethereum_signer()?.address().into_word();
             Ok(Self::claim(true, key.as_slice()))
         } else {
-            Ok(Self::claim(false, &self.public_key()))
+            Ok(self.pq_proof())
         }
     }
     pub fn proof_template(ethereum: bool) -> Frame {
@@ -188,16 +266,30 @@ impl OpenWallet {
         }
     }
     pub fn sign_transaction(&self, tx: &mut TxEip8141) -> Result<()> {
-        let digest = tx.signing_hash_40();
-        let frame = tx.frames.first_mut().context("Missing proof frame")?;
+        self.sign_proof(tx, 0, self.proof_frame()?, self.data.ethereum)
+    }
+    pub fn sign_migration(&self, tx: &mut TxEip8141) -> Result<()> {
         ensure!(
-            *frame == self.proof_frame()?,
-            "Proof does not match the wallet"
+            self.data.ethereum && self.data.migration.is_some(),
+            "No pending migration"
         );
+        self.sign_transaction(tx)?;
+        self.sign_proof(tx, 1, self.pq_proof(), false)
+    }
+    fn sign_proof(
+        &self,
+        tx: &mut TxEip8141,
+        index: usize,
+        expected: Frame,
+        ethereum: bool,
+    ) -> Result<()> {
+        let digest = tx.signing_hash_40();
+        let frame = tx.frames.get_mut(index).context("Missing proof frame")?;
+        ensure!(*frame == expected, "Proof does not match the wallet");
         let claim_len = frame.proof().context("Invalid proof claim")?.encoded.len();
         let mut data = frame.data.to_vec();
         let witness = &mut data[claim_len..];
-        if self.data.ethereum {
+        if ethereum {
             let signature = self
                 .ethereum_signer()?
                 .sign_hash_sync(&B256::from_slice(&digest[..32]))?;
@@ -205,7 +297,7 @@ impl OpenWallet {
             witness[1..33].copy_from_slice(&signature.r().to_be_bytes::<32>());
             witness[33..].copy_from_slice(&signature.s().to_be_bytes::<32>());
         } else {
-            let signature = lean_sphincs::sign(&self.data.seed.0, &digest);
+            let signature = lean_sphincs::sign(self.pq_seed(), &digest);
             ensure!(
                 lean_sphincs::verify(
                     &lean_sphincs::LeanSphincsPublicKey::from_bytes(&self.public_key()),
@@ -223,7 +315,7 @@ impl OpenWallet {
     pub fn public_key(&self) -> PublicKey {
         *self
             .public_key
-            .get_or_init(|| lean_sphincs::key_gen(&self.data.seed.0).to_bytes())
+            .get_or_init(|| lean_sphincs::key_gen(self.pq_seed()).to_bytes())
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let plaintext = Zeroizing::new(serde_json::to_vec(&self.data)?);
@@ -235,12 +327,16 @@ impl OpenWallet {
                 Nonce::from_slice(&nonce),
                 Payload {
                     msg: &plaintext,
-                    aad: AAD,
+                    aad: if self.data.migration.is_some() {
+                        b"framer-vault-v3"
+                    } else {
+                        AAD
+                    },
                 },
             )
             .map_err(|_| anyhow::anyhow!("Vault encryption failed"))?;
         let vault = Vault {
-            version: 2,
+            version: if self.data.migration.is_some() { 3 } else { 2 },
             salt: hex::encode(self.salt),
             nonce: hex::encode(nonce),
             ciphertext: hex::encode(ciphertext),
@@ -277,6 +373,7 @@ impl Vault {
         let aad: &[u8] = match vault.version {
             1 => b"framer-vault-v1",
             2 => AAD,
+            3 => b"framer-vault-v3",
             _ => anyhow::bail!("Unsupported vault version"),
         };
         let salt: [u8; 16] = hex::decode(vault.salt)?

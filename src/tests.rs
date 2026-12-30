@@ -520,3 +520,287 @@ fn creation_bytecode_deploys_the_exact_account_runtime() {
         .code_hash();
     assert_eq!(deployed, keccak256(wallet::runtime(owner)));
 }
+
+#[tokio::test]
+async fn migration_keeps_the_address_survives_restart_and_retires_the_old_signer() {
+    use alloy_eips::eip8141::{DEFAULT_ACCOUNT, DEFAULT_ACCOUNT_KEY_SLOT};
+    use evm2::interpreter::Host;
+    let path = std::env::temp_dir()
+        .join(format!("framer-migrate-{}", rand::random::<u64>()))
+        .join("vault.json");
+    let mut w =
+        OpenWallet::import_ethereum(&path, "test-password-123", &format!("0x{:064x}", 1)).unwrap();
+    w.data.used = 9;
+    w.save(&path).unwrap();
+    let old_backup = std::fs::read(&path).unwrap();
+    let sender = w.ethereum_address().unwrap().unwrap();
+    let chain = Arc::new(std::sync::Mutex::new(
+        json!({"chain":"0x1","code":"0x","nonce":"0x0","hash":null,"storage":[],"receipts":[]}),
+    ));
+    let observed = chain.clone();
+    let router=Router::new().route("/",post(move |Json(request):Json<Value>|{
+        let state=observed.clone();
+        async move {
+            let state=state.lock().unwrap();
+            let result=match request["method"].as_str().unwrap() {
+                "eth_chainId"=>state["chain"].clone(),
+                "eth_getBlockByNumber"=>json!({"hash":B256::repeat_byte(7),"baseFeePerGas":"0x1"}),
+                "eth_getTransactionCount"=>state["nonce"].clone(),
+                "eth_getBalance"=>json!(format!("{:#x}",parse_ether("10").unwrap())),
+                "eth_maxPriorityFeePerGas"=>json!("0x1"),
+                "eth_getCode"=>if request["params"][0]==json!(sender) {state["code"].clone()}else{json!("0x")},
+                "eth_getStorageAt"=>{
+                    let slot=request["params"][1].as_str().unwrap().parse::<U256>().unwrap()-DEFAULT_ACCOUNT_KEY_SLOT;
+                    state["storage"][slot.to::<usize>()].clone()
+                }
+                "eth_getTransactionReceipt"=>if request["params"][0]==state["hash"] && !state["hash"].is_null() {
+                    json!({"transactionHash":state["hash"],"frameReceipts":state["receipts"]})
+                }else{Value::Null},
+                "eth_sendRawTransaction"=>json!(TxEip8141::decode_2718_exact(&hex::decode(request["params"][0].as_str().unwrap()).unwrap()).unwrap().tx_hash()),
+                other=>panic!("Unexpected RPC {other}"),
+            };
+            Json(json!({"jsonrpc":"2.0","id":1,"result":result}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut app = App {
+        wallet: Some(w),
+        draft: None,
+        path: path.clone(),
+        rpc: format!("http://{addr}"),
+        client: reqwest::Client::new(),
+    };
+    let plan = migration::prepare(&mut app).await.unwrap();
+    let public = app.wallet.as_ref().unwrap().public_key();
+    assert_eq!(plan["sender"], json!(sender));
+    assert_eq!(plan["frames"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["version"],
+        3
+    );
+    let hash = serde_json::from_value(plan["hash"].clone()).unwrap();
+    assert!(
+        sign(&mut app, hash).await.is_err(),
+        "A backup is required before signing migration"
+    );
+    let restored = Vault::open(&path, "test-password-123").unwrap();
+    assert_eq!(restored.public_key(), public);
+    assert_eq!(restored.ethereum_address().unwrap(), Some(sender));
+    app.wallet = Some(restored);
+    app.wallet
+        .as_mut()
+        .unwrap()
+        .data
+        .migration
+        .as_mut()
+        .unwrap()
+        .backed_up = true;
+    app.wallet.as_ref().unwrap().save(&path).unwrap();
+    let prepared = sign(&mut app, hash).await.unwrap();
+    assert_eq!(prepared["hash"], plan["hash"]);
+    assert_eq!(
+        app.wallet
+            .as_ref()
+            .unwrap()
+            .data
+            .migration
+            .as_ref()
+            .unwrap()
+            .used,
+        1
+    );
+    let original = app
+        .wallet
+        .as_ref()
+        .unwrap()
+        .data
+        .prepared
+        .as_ref()
+        .unwrap()
+        .transaction()
+        .unwrap();
+    send(&mut app, prepared["hash"].as_str().unwrap())
+        .await
+        .unwrap();
+    let bump = preview(&mut app, None).await.unwrap();
+    sign(
+        &mut app,
+        serde_json::from_value(bump["hash"].clone()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let replacement = app
+        .wallet
+        .as_ref()
+        .unwrap()
+        .data
+        .prepared
+        .as_ref()
+        .unwrap()
+        .transaction()
+        .unwrap();
+    assert_eq!(replacement.frames[2..], original.frames[2..]);
+    assert!(replacement.fees.max_fee > original.fees.max_fee);
+
+    // A valid old-key proof alone cannot install an unproved PQ key.
+    let mut missing = original.clone();
+    missing.frames.remove(1);
+    missing.frames[0] = app.wallet.as_ref().unwrap().proof_frame().unwrap();
+    app.wallet
+        .as_ref()
+        .unwrap()
+        .sign_transaction(&mut missing)
+        .unwrap();
+    let result = vm(sender, None)
+        .transact(&Recovered::new_unchecked(
+            TxEnvelope::Eip8141(missing),
+            sender,
+        ))
+        .unwrap()
+        .discard();
+    assert_eq!(
+        result.frame.unwrap().receipts.last().unwrap().status,
+        FrameStatus::Failure
+    );
+    let mut wrong = original.clone();
+    let mut proof = wrong.frames[0].data.to_vec();
+    proof[67] ^= 1;
+    wrong.frames[0].data = proof.into();
+    assert!(
+        vm(sender, None)
+            .transact(&Recovered::new_unchecked(
+                TxEnvelope::Eip8141(wrong),
+                sender
+            ))
+            .is_err()
+    );
+
+    let mut evm = vm(sender, None);
+    let recovered = Recovered::new_unchecked(TxEnvelope::Eip8141(original.clone()), sender);
+    evm.validate_frame_prefix(&recovered, 3).unwrap();
+    let result = evm.transact(&recovered).unwrap().commit();
+    let frames = result.frame.unwrap().receipts;
+    assert!(frames.iter().all(|r| r.status == FrameStatus::Success));
+    let code = evm
+        .state_mut()
+        .account(&sender)
+        .unwrap()
+        .load_code()
+        .unwrap();
+    assert_eq!(code.eip7702_address(), Some(DEFAULT_ACCOUNT));
+    assert!(code.is_ecdsa_disabled());
+    let raw_code = code.original_bytes();
+    let mut key = Vec::new();
+    for i in 0..2 {
+        key.extend(
+            evm.sload(&sender, &(DEFAULT_ACCOUNT_KEY_SLOT + U256::from(i)), false)
+                .unwrap()
+                .value
+                .to_be_bytes::<32>(),
+        );
+    }
+    assert_eq!(key, migration::stored_key(public));
+
+    // The original transaction can win after a replacement was signed.
+    {
+        let mut state = chain.lock().unwrap();
+        state["code"] = json!(raw_code);
+        state["nonce"] = json!("0x1");
+        state["hash"] = json!(original.tx_hash());
+        state["receipts"] = json!(
+            frames
+                .iter()
+                .map(|r| json!({"status":format!("{:#x}",r.status as u8)}))
+                .collect::<Vec<_>>()
+        );
+        state["storage"] = json!(
+            key.as_chunks::<32>()
+                .0
+                .iter()
+                .map(hex::encode_prefixed)
+                .collect::<Vec<_>>()
+        );
+    }
+    app.wallet = Some(Vault::open(&path, "test-password-123").unwrap());
+    let settled = refresh(&mut app).await.unwrap();
+    assert_eq!(settled["settled"]["hash"], json!(original.tx_hash()));
+    assert_eq!(settled["address"], json!(sender));
+    assert!(!app.wallet.as_ref().unwrap().data.ethereum);
+    assert_eq!(app.wallet.as_ref().unwrap().used(), 2);
+    assert!(app.wallet.as_ref().unwrap().data.prepared.is_none());
+
+    // A pre-migration backup contains the old key, which the migrated account rejects.
+    let legacy = path.with_file_name("old-vault.json");
+    std::fs::write(&legacy, old_backup).unwrap();
+    let old = Vault::open(&legacy, "test-password-123").unwrap();
+    let recipient = Address::with_last_byte(0x91);
+    let transfer = || {
+        vec![ActionFrame {
+            to: recipient,
+            amount: "0.1".into(),
+            data: None,
+            entry_point: false,
+            atomic: false,
+            execution: 30_000,
+            state: 500_000,
+        }]
+    };
+    let mut legacy_tx = original.clone();
+    legacy_tx.nonce = 1;
+    legacy_tx.frames = frames::build(old.proof_frame().unwrap(), transfer())
+        .unwrap()
+        .0;
+    old.sign_transaction(&mut legacy_tx).unwrap();
+    assert!(
+        evm.transact(&Recovered::new_unchecked(
+            TxEnvelope::Eip8141(legacy_tx),
+            sender
+        ))
+        .is_err()
+    );
+
+    // Reopening the new vault signs with the PQ key at the unchanged address.
+    app.wallet = Some(Vault::open(&path, "test-password-123").unwrap());
+    let p = preview(&mut app, Some(transfer())).await.unwrap();
+    sign(&mut app, serde_json::from_value(p["hash"].clone()).unwrap())
+        .await
+        .unwrap();
+    let pq = app
+        .wallet
+        .as_ref()
+        .unwrap()
+        .data
+        .prepared
+        .as_ref()
+        .unwrap()
+        .transaction()
+        .unwrap();
+    assert_eq!(pq.sender, sender);
+    assert_eq!(
+        pq.frames[0].target_address(),
+        Some(alloy_eips::eip8141::LEANSPHINCS_VERIFIER)
+    );
+    let recovered = Recovered::new_unchecked(TxEnvelope::Eip8141(pq), sender);
+    evm.validate_frame_prefix(&recovered, 2).unwrap();
+    let result = evm.transact(&recovered).unwrap().commit();
+    assert!(
+        result
+            .frame
+            .unwrap()
+            .receipts
+            .iter()
+            .all(|r| r.status == FrameStatus::Success)
+    );
+    assert_eq!(
+        evm.state_mut().account(&recipient).unwrap().balance(),
+        parse_ether("0.1").unwrap()
+    );
+    chain.lock().unwrap()["chain"] = json!("0x2");
+    assert!(check_code(&app, sender).await.is_err());
+    server.abort();
+    std::fs::remove_file(&legacy).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}

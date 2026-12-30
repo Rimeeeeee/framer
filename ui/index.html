@@ -151,6 +151,8 @@
               <div id="usage"><dt>Signed messages</dt><dd id="used"></dd></div>
             </dl>
             <details id="pkDetails"><summary>Public key</summary><code id="publicKey"></code></details>
+            <button id="migratePq" class="outline wide" hidden>Migrate to PQ</button>
+            <p id="migrationStatus" class="note" hidden></p>
             <details id="settings">
               <summary>RPC connection</summary>
               <form id="connectForm">
@@ -215,6 +217,16 @@
             <div id="simulation" hidden></div>
             <button id="editEnvelope" class="quiet wide">Open full envelope in Tools</button>
             <p id="reviewHelp" class="note"></p>
+            <section id="migrationReview" class="note" hidden>
+              <h3>Keep this address</h3>
+              <code id="migrationAddress"></code>
+              <p>Migration installs your leanSPHINCS key in the native account delegate and permanently disables protocol ECDSA authentication on this network. Your balance, tokens and allowances stay at this address.</p>
+              <details><summary>New PQ public key</summary><code id="migrationKey"></code></details>
+              <div id="migrationActions">
+                <button id="migrationBackup" class="outline wide">Download PQ backup</button>
+                <label class="check"><input type="checkbox" id="migrationConfirm">I saved the new backup and understand that the Ethereum key cannot authorize transactions after migration.</label>
+              </div>
+            </section>
             <div id="unsigned">
               <button id="sign" class="primary wide">Sign transaction</button>
               <button id="edit" class="quiet wide">Edit frames</button>

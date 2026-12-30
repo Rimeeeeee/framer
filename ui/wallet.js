@@ -99,7 +99,7 @@ function heading(el, i, frame, subtitle) {
   el.querySelector(".node use").setAttribute("href", "#" + icon[mode]);
   const link = subtitle == null && frame.atomic ? " · Linked to #" + (i + 1) : "";
   label(el, ".mode", "#" + i + " · " + mode + link);
-  label(el, "strong", title[mode]);
+  label(el, "strong", frame.label || title[mode]);
   if(mode==="Verify" && to===state.templates.expiry?.to)label(el,"strong","Expiry check");
   label(el, ".sub", subtitle ?? [amount ? eth(amount) + " ETH" : "", short(to)].filter(Boolean).join(" → "));
   el.classList.toggle("linked", frame.atomic);
@@ -377,6 +377,11 @@ function render(data) {
   text("used", state.used.toLocaleString() + " / " + state.budget.toLocaleString());
   show("pkDetails", !state.ethereum);
   text("publicKey", state.publicKey || "");
+  show("migratePq",state.ethereum);
+  $("migratePq").disabled=!connected || !!state.prepared;
+  text("migratePq",state.migration && !state.migration.confirmed ? "Continue PQ migration" : "Migrate to PQ");
+  show("migrationStatus",!!state.migration?.confirmed);
+  text("migrationStatus",state.migration?.confirmed ? "PQ delegation active at this address. Protocol ECDSA authentication is disabled." : "");
   $("rpc").value = state.rpc;
 }
 async function load() {
@@ -465,6 +470,7 @@ async function refresh(acknowledged = false) {
 
 function review(p, signed = false) {
   reviewed = p;
+  if(p.migration)p.frames[3].label="Install PQ key";
   section("review");
   show("signed", signed);
   show("unsigned", !signed);
@@ -488,6 +494,20 @@ function review(p, signed = false) {
     p.replaces ? "The original can still be mined first. The replacement keeps the same frames and nonce." :
     p.frames.some(f => f.data != null) ? "Check each contract and its calldata. Framer does not simulate these calls." :
     "Signing saves this transaction locally. Sending is a separate step.");
+  show("migrationReview",!!p.migration);
+  $("sign").disabled=false;
+  if(p.migration) {
+    text("reviewTitle",signed ? "Signed PQ migration" : p.replaces ? "Review migration fee update" : "Migrate to leanSPHINCS");
+    text("reviewHelp",signed ? "Send this migration, then refresh to verify the installed delegation and PQ key." :
+      "Both keys sign the same transaction. Download the new encrypted backup before signing. Backups from before preparation do not contain the PQ key.");
+    text("migrationAddress",p.sender);
+    text("migrationKey",state.migration?.publicKey || "");
+    show("migrationActions",!signed);
+    $("migrationConfirm").checked=false;
+    $("sign").disabled=!signed;
+    text("sign",p.replaces ? "Sign migration replacement" : "Sign migration");
+    text("edit",p.replaces ? "Keep original" : "Back to wallet");
+  }
   if (testing) {
     text("reviewChain", "Test mode");
     text("sign", p.replaces ? "Simulate replacement" : "Simulate signature");
@@ -499,10 +519,12 @@ function review(p, signed = false) {
 }
 
 function receipt(result) {
+  if(result.migration)result.frames[3].label="Install PQ key";
   section("receipt");
   const frames = result.receipt.frameReceipts || [];
   const success = frames.length === result.frames.length && frames.every(f => f.status === "0x1");
   text("outcome", testing ? (success ? "Test succeeded" : "Test frame failed") :
+    result.migration ? result.migrationConfirmed ? "PQ migration confirmed" : "Check migration results" :
     success ? "Transaction confirmed" : "Check frame results");
   text("receiptHash", result.hash);
   $("debugReceipt").onclick = () => openDebugger(result);
@@ -551,20 +573,38 @@ on("compose", async () => {
 on("edit", () => reviewed.replaces ? review(state.prepared, true) : section("compose"));
 on("sign", async () => {
   if (!testing) message("Signing transaction…");
-  const p = await api("sign", { hash: reviewed.hash });
+  const p = await api(reviewed.migration ? "migration_sign" : "sign", { hash: reviewed.hash,confirm:$("migrationConfirm").checked });
   message();
   review(p, true);
   if (!testing) await load();
 });
+on("migratePq",async()=>{
+  const p=await api("migration_prepare");
+  await load();
+  review(p);
+});
+$("migrationConfirm").onchange=()=>{
+  if(reviewed?.migration)$("sign").disabled=!$("migrationConfirm").checked || !state.migration?.backedUp;
+};
+on("migrationBackup",async()=>{
+  const {vault}=await api("migration_backup");
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([vault],{type:"application/json"}));
+  link.download="framer-pq-migration-vault.json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  state.migration.backedUp=true;
+  $("migrationConfirm").onchange();
+  message("PQ backup downloaded. Keep it with your vault password.");
+});
 on("send", async () => {
   const result = await api("send", { hash: reviewed.hash });
   if (result.pending) message(testing ? "Simulated transaction pending. Select Check receipt for the result." : "Transaction submitted. Check the receipt after mining.");
-  else receipt(result);
+  else {if(result.migration)await load();receipt(result);}
 });
 on("check", async () => {
   const result = await api("receipt", { hash: reviewed.hash });
   if (result.pending) message("No receipt yet. Check again after mining.");
-  else receipt(result);
+  else {if(result.migration)await load();receipt(result);}
 });
 on("bump", async () => review(await api("bump", { hash: reviewed.hash })));
 on("done", () => testing ? sampleBatch() : refresh(true));

@@ -57,6 +57,20 @@ Use `cargo +1.100 test --locked` to run the integration tests against the pinned
 
 Under **RPC connection**, enter a Hegota devnet 1 endpoint. The default is `http://127.0.0.1:8545`. Use devnet funds only. Framer identifies networks by chain ID and genesis hash.
 
+## Migrate an Ethereum address to PQ
+
+Unlock an imported Ethereum wallet, connect to its devnet and choose **Migrate to PQ** under account details. The address must have no delegation or contract code, and any outstanding signed transaction must be resolved first.
+
+Framer generates a leanSPHINCS key, saves it in the encrypted vault and shows the migration transaction. Download the new PQ backup and confirm that it is saved before signing. This backup contains the new secret key. Backups made before preparation contain only the Ethereum key.
+
+The migration includes the current EOA proof, the new leanSPHINCS proof, sender verification and the native set-key operation. Both keys sign the same transaction. The native account delegate at `0x0000000000000000000000000000000000008141` installs the new verifier and public key, retaining the original address and its balance, tokens, storage and allowances. The EIP-7851 delegation permanently disables protocol ECDSA authentication on this network.
+
+Choose **Send transaction**, then refresh after mining. Framer checks the delegation indicator and both stored key words before switching to PQ signing. A failed migration leaves the original signing method active. Signed migrations can be resent or replaced with higher fees. An original or replacement transaction can mine first.
+
+Preparation, signatures and the PQ counter are saved before submission. Restarting or unlocking resumes the flow. A restored migration backup can recognize an already-migrated address. Download a fresh backup after signing to preserve the latest signing count. The original EOA key remains encrypted in the vault but cannot authorize protocol transactions on the migrated account. Framer currently binds this migrated wallet to the selected chain ID and genesis hash.
+
+Migration vaults use version 3 so older Framer builds reject them rather than overwriting their PQ key data. Ordinary wallets continue to use version 2.
+
 ## Build a transaction
 
 Framer generates the first two frames for your signer. Expand a row to inspect its target, flags and gas limits. Use **Add frame** to append actions, up to 64 frames including the two generated frames.

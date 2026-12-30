@@ -182,6 +182,9 @@ impl Prepared {
     pub fn review(&self) -> Result<Value> {
         let mut info = summary(&self.transaction()?, &self.calls)?;
         info["genesis"] = json!(self.genesis);
+        if self.migration {
+            info["migration"] = json!(true);
+        }
         Ok(info)
     }
 }

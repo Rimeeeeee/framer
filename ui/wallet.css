@@ -184,6 +184,11 @@ body.busy button { cursor: wait }
 body.busy #compose { pointer-events: none }
 button[aria-busy=true] { opacity: .65 }
 #setupText { overflow-wrap: anywhere }
+#migrationReview { margin-top: 14px }
+#migrationReview p { color: inherit }
+#migrationReview .check { display: flex; align-items: start; gap: 10px; font-size: 13px }
+#migrationReview input[type=checkbox] { flex: none; margin-top: 3px }
+#migrationAddress { color: inherit }
 .compact { flex-wrap: wrap; gap: 6px; justify-content: start; margin: 12px 0 }
 .compact button { font-size: 13px; padding: 8px 10px }
 #templateName { width: 150px; height: 36px; font-size: 13px; flex: 1 }
